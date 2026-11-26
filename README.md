@@ -2,6 +2,8 @@
 
 Disk Atlas is a native macOS disk usage analyzer inspired by [GNOME Disk Usage Analyzer](https://apps.gnome.org/Baobab/). It runs locally and requires macOS 14 or later.
 
+![Disk Atlas in its default theme on macOS in dark mode, showing a sample folder tree and rings chart](docs/images/default-theme.png)
+
 ## Run it
 
 Extract [DiskAtlas-macOS-arm64.zip](dist/DiskAtlas-macOS-arm64.zip) and open **Disk Atlas.app** in Finder. This archive is for Apple Silicon Macs running macOS 14 or later. It contains an ad-hoc-signed build for local use.
