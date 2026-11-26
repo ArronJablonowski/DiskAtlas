@@ -6,11 +6,13 @@ typealias ViewState<Value> = SwiftUI.State<Value>
 @main
 struct DiskAtlasApp: App {
     @StateObject private var model = AppModel()
+    @AppStorage("appearance") private var appearance = AppAppearance.system
 
     var body: some Scene {
         Window("Disk Atlas", id: "main") {
-            WorkspaceView(model: model)
+            WorkspaceView(model: model, appearance: $appearance)
                 .frame(minWidth: 900, minHeight: 580)
+                .background { WindowAppearance(scheme: appearance.colorScheme) }
         }
         .windowStyle(.hiddenTitleBar)
         .defaultSize(width: 1160, height: 748)
@@ -31,29 +33,15 @@ struct DiskAtlasApp: App {
     }
 }
 
-enum AtlasStyle {
-    static let green = Color(red: 0.06, green: 0.49, blue: 0.38)
-    static let mint = Color(red: 0.53, green: 0.91, blue: 0.75)
-    static let dark = Color(red: 0.06, green: 0.19, blue: 0.17)
-    static let border = Color.primary.opacity(0.09)
-    static let panel = Color(nsColor: .controlBackgroundColor)
-
-    static func background(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.08, green: 0.10, blue: 0.10)
-                        : Color(red: 0.96, green: 0.97, blue: 0.96)
-    }
-
-    static func sidebar(_ scheme: ColorScheme) -> Color {
-        scheme == .dark ? Color(red: 0.11, green: 0.13, blue: 0.13)
-                        : Color(red: 0.92, green: 0.94, blue: 0.92)
-    }
-}
-
 struct WorkspaceView: View {
     @ObservedObject var model: AppModel
+    @Binding var appearance: AppAppearance
     @Environment(\.colorScheme) private var scheme
     @ViewState private var showsConnection = false
     @ViewState private var showsDiskAccess = false
+    @ViewState private var resultsMode = ResultsMode.tree
+
+    private var style: AtlasStyle { appearance.palette(for: scheme) }
 
     var body: some View {
         HStack(spacing: 0) {
@@ -62,7 +50,7 @@ struct WorkspaceView: View {
             VStack(spacing: 0) {
                 toolbar
                 if let result = model.result, let location = model.location {
-                    ResultsView(result: result, location: location, model: model)
+                    ResultsView(result: result, location: location, model: model, resultsMode: $resultsMode)
                         .id(result.root.id)
                 } else if let location = model.location {
                     scanState(location)
@@ -72,9 +60,11 @@ struct WorkspaceView: View {
             }
             .padding(.top, 28)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(AtlasStyle.background(scheme))
+            .background(style.background)
         }
-        .tint(scheme == .dark ? AtlasStyle.mint : AtlasStyle.green)
+        .tint(style.accent)
+        .environment(\.atlasStyle, style)
+        .onChange(of: model.location?.id) { _, _ in resultsMode = .tree }
         .sheet(isPresented: $showsConnection) {
             ServerConnectionView(connect: model.connectToServer)
         }
@@ -124,18 +114,23 @@ struct WorkspaceView: View {
 
             Divider()
             VStack(spacing: 4) {
-                sidebarButton("Disk Access…", icon: "lock.shield", selected: false) {
+                sidebarButton("Disk Access", icon: "gearshape", selected: false) {
                     showsDiskAccess = true
                 }
                 sidebarButton(model.connecting ? "Connecting…" : "Connect to Server", icon: "network", selected: false) {
                     showsConnection = true
                 }
                 .disabled(model.connecting)
+                Link(destination: URL(string: "https://github.com/ArronJablonowski")!) {
+                    sidebarRowLabel("by: Arron Jablonowski", icon: "link", minimumTextScale: 0.8)
+                }
+                .buttonStyle(.plain)
+                .help("Open Arron Jablonowski’s GitHub profile")
             }
             .padding(.bottom, 14)
         }
         .padding(.horizontal, 14)
-        .background(AtlasStyle.sidebar(scheme))
+        .background(style.sidebar)
     }
 
     private func sidebarLabel(_ title: String) -> some View {
@@ -150,21 +145,28 @@ struct WorkspaceView: View {
     private func sidebarButton(_ title: String, icon: String, selected: Bool,
                                action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            HStack(spacing: 9) {
-                Image(systemName: icon).frame(width: 17)
-                Text(title).lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .font(.system(size: 13, weight: selected ? .semibold : .medium))
-            .foregroundStyle(selected ? (scheme == .dark ? AtlasStyle.mint : AtlasStyle.green) : Color.primary)
-            .padding(.horizontal, 9)
-            .frame(height: 34)
-            .background(selected ? AtlasStyle.green.opacity(scheme == .dark ? 0.27 : 0.12) : .clear,
-                        in: RoundedRectangle(cornerRadius: 7))
-            .contentShape(Rectangle())
+            sidebarRowLabel(title, icon: icon, selected: selected)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+
+    private func sidebarRowLabel(_ title: String, icon: String, selected: Bool = false,
+                                 minimumTextScale: CGFloat = 1) -> some View {
+        HStack(spacing: 9) {
+            Image(systemName: icon).frame(width: 17)
+            Text(title)
+                .lineLimit(1)
+                .minimumScaleFactor(minimumTextScale)
+            Spacer(minLength: 0)
+        }
+        .font(.system(size: 13, weight: selected ? .semibold : .medium))
+        .foregroundStyle(selected ? style.accent : Color.primary)
+        .padding(.horizontal, 9)
+        .frame(height: 34)
+        .background(selected ? style.sidebarSelection : .clear,
+                    in: RoundedRectangle(cornerRadius: 7))
+        .contentShape(Rectangle())
     }
 
     private func locationButton(_ location: ScanLocation) -> some View {
@@ -184,6 +186,19 @@ struct WorkspaceView: View {
                 .foregroundStyle(.secondary)
             }
             Spacer()
+            Menu {
+                Picker("Theme", selection: $appearance) {
+                    ForEach(AppAppearance.allCases) { option in
+                        Text(option.title).tag(option)
+                    }
+                }
+                .pickerStyle(.inline)
+            } label: {
+                Label("Theme", systemImage: "paintpalette")
+            }
+            .controlSize(.large)
+            .fixedSize()
+            .help("Choose the app’s appearance")
             if model.running {
                 Button("Stop Scan", action: model.cancel).controlSize(.large)
             } else if let location = model.location {
@@ -197,7 +212,7 @@ struct WorkspaceView: View {
                 Label("Scan Folder…", systemImage: "folder.badge.plus")
             }
             .buttonStyle(.borderedProminent)
-            .tint(AtlasStyle.green)
+            .tint(style.action)
             .foregroundStyle(.white)
             .controlSize(.large)
         }
@@ -233,7 +248,7 @@ struct WorkspaceView: View {
                         }
                         .buttonStyle(.plain)
                     }
-                    .background(AtlasStyle.panel, in: RoundedRectangle(cornerRadius: 13))
+                    .background(style.panel, in: RoundedRectangle(cornerRadius: 13))
                     .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(AtlasStyle.border) }
                 }
             }
@@ -248,11 +263,14 @@ struct WorkspaceView: View {
             VStack(alignment: .leading, spacing: 12) {
                 Label(model.startup.title, systemImage: "internaldrive")
                     .font(.system(size: 14, weight: .semibold))
-                    .foregroundStyle(AtlasStyle.mint)
+                    .foregroundStyle(style.cardAccent)
                 if let capacity = model.capacity {
                     VStack(alignment: .leading, spacing: 4) {
-                        Text(StorageFormat.bytes(capacity.free)).font(.system(size: 38, weight: .semibold))
-                        Text("available of \(StorageFormat.bytes(capacity.total))")
+                        let total = StorageFormat.gigabytes(capacity.total)
+                        Text(total)
+                            .font(.system(size: 38, weight: .semibold))
+                            .accessibilityLabel("\(total) total capacity")
+                        Text("\(StorageFormat.gigabytes(capacity.free)) free")
                             .font(.system(size: 13)).foregroundStyle(.white.opacity(0.72))
                     }
                     .accessibilityElement(children: .combine)
@@ -277,7 +295,7 @@ struct WorkspaceView: View {
                     ZStack {
                         Circle().strokeBorder(.white.opacity(0.13), lineWidth: 11)
                         Circle().inset(by: 5.5).trim(from: 0, to: capacity.fraction)
-                            .stroke(AtlasStyle.mint, style: StrokeStyle(lineWidth: 11, lineCap: .round))
+                            .stroke(style.cardAccent, style: StrokeStyle(lineWidth: 11, lineCap: .round))
                             .rotationEffect(.degrees(-90))
                         VStack(spacing: 1) {
                             Text(StorageFormat.percent(capacity.fraction))
@@ -298,7 +316,7 @@ struct WorkspaceView: View {
         .padding(.vertical, 23)
         .frame(minHeight: 182)
         .background(
-            LinearGradient(colors: [AtlasStyle.dark, Color(red: 0.09, green: 0.31, blue: 0.26)],
+            LinearGradient(colors: style.cardGradient,
                            startPoint: .topLeading, endPoint: .bottomTrailing),
             in: RoundedRectangle(cornerRadius: 15)
         )
@@ -317,9 +335,9 @@ struct WorkspaceView: View {
         HStack(spacing: 13) {
             Image(systemName: icon)
                 .font(.system(size: 16, weight: .medium))
-                .foregroundStyle(scheme == .dark ? AtlasStyle.mint : AtlasStyle.green)
+                .foregroundStyle(style.accent)
                 .frame(width: 36, height: 36)
-                .background(AtlasStyle.green.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
+                .background(style.action.opacity(0.13), in: RoundedRectangle(cornerRadius: 8))
             VStack(alignment: .leading, spacing: 4) {
                 Text(title).font(.system(size: 13, weight: .semibold))
                 Text(detail).font(.system(size: 11)).foregroundStyle(.secondary).lineLimit(1)

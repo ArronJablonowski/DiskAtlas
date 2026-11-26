@@ -10,7 +10,7 @@ struct ScanLocation: Identifiable, Hashable {
     var id: URL { url }
 }
 
-struct VolumeCapacity: Equatable {
+struct VolumeCapacity: Equatable, Sendable {
     let total: Int64
     let free: Int64
     var used: Int64 { total - free }
@@ -34,16 +34,19 @@ final class AppModel: NSObject, ObservableObject {
     @Published private(set) var failure: String?
     @Published private(set) var mounted: [ScanLocation] = []
     @Published private(set) var capacity: VolumeCapacity?
+    @Published private(set) var scannedVolumeCapacity: VolumeCapacity?
     @Published private(set) var recent: [ScanLocation] = []
     @Published private(set) var connecting = false
     @Published private(set) var trashing = false
-    @Published private(set) var needsRescan = false
+    @Published private(set) var trashedPaths: Set<String> = []
     @Published private(set) var restarting = false
     @Published var message: String?
 
+    var needsRescan: Bool { !trashedPaths.isEmpty }
+
     let startup: ScanLocation
     let home: ScanLocation
-    private var worker: Task<ScanResult, Error>?
+    private var worker: Task<(result: ScanResult, capacity: VolumeCapacity?), Error>?
     private var generation = UUID()
     private static let recentKey = "recentFolderPaths"
 
@@ -162,18 +165,21 @@ final class AppModel: NSObject, ObservableObject {
         cancel()
         location = target
         result = nil
-        needsRescan = false
+        scannedVolumeCapacity = nil
+        trashedPaths = []
         failure = nil
         progress = nil
         running = true
         let token = generation
         let task = Task.detached(priority: .userInitiated) { [weak self] in
-            try DiskScanner().scan(target.url) { [weak self] update in
+            let result = try DiskScanner().scan(target.url) { [weak self] update in
                 Task { @MainActor [weak self] in
                     guard let self, generation == token, running else { return }
                     progress = update
                 }
             }
+            try Task.checkCancellation()
+            return (result: result, capacity: VolumeCapacity(result.root.url))
         }
         worker = task
         Task { [weak self] in
@@ -184,7 +190,8 @@ final class AppModel: NSObject, ObservableObject {
             worker = nil
             switch outcome {
             case let .success(scan):
-                result = scan
+                scannedVolumeCapacity = scan.capacity
+                result = scan.result
             case let .failure(error):
                 failure = error.localizedDescription
             }
@@ -203,13 +210,18 @@ final class AppModel: NSObject, ObservableObject {
         cancel()
         location = nil
         result = nil
-        needsRescan = false
+        scannedVolumeCapacity = nil
+        trashedPaths = []
         failure = nil
         refreshLocations()
     }
 
     func reveal(_ node: DiskNode) {
-        NSWorkspace.shared.activateFileViewerSelecting([node.url])
+        reveal(node.url)
+    }
+
+    func reveal(_ url: URL) {
+        NSWorkspace.shared.activateFileViewerSelecting([url])
     }
 
     func openFullDiskAccess() {
@@ -245,22 +257,56 @@ final class AppModel: NSObject, ObservableObject {
         }
     }
 
-    func trash(_ node: DiskNode) {
-        guard let result, node.id != result.root.id, !trashing else { return }
+    func wasTrashed(_ url: URL) -> Bool {
+        let path = url.path
+        return trashedPaths.contains { path == $0 || path.hasPrefix($0 + "/") }
+    }
+
+    func canTrash(_ url: URL) -> Bool {
+        guard !trashing, let root = result?.root.url, url.path != root.path else { return false }
+        return !wasTrashed(url)
+    }
+
+    func trash(_ urls: [URL]) {
+        guard !trashing, let root = result?.root.url else { return }
+        let rootComponents = root.pathComponents
+        let targets = Set(urls).filter { canTrash($0) && $0.pathComponents.starts(with: rootComponents) }
+            .sorted { $0.path < $1.path }
+        guard !targets.isEmpty else { return }
+
         trashing = true
         let token = generation
         let move = Task.detached(priority: .userInitiated) {
-            try FileManager.default.trashItem(at: node.url, resultingItemURL: nil)
+            var moved: Set<String> = []
+            var failures: [String] = []
+            for url in targets {
+                do {
+                    try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                    moved.insert(url.path)
+                } catch {
+                    failures.append(targets.count == 1
+                                    ? error.localizedDescription
+                                    : "\(url.lastPathComponent) — \(error.localizedDescription)")
+                }
+            }
+            return (moved, failures)
         }
+
         Task { [weak self] in
-            let outcome = await move.result
+            let (moved, failures) = await move.value
             guard let self else { return }
+            if generation == token, !moved.isEmpty {
+                trashedPaths.formUnion(moved)
+            }
             trashing = false
-            switch outcome {
-            case .success:
-                if generation == token { needsRescan = true }
-            case let .failure(error):
-                message = error.localizedDescription
+            if targets.count == 1 {
+                if let failure = failures.first { message = failure }
+            } else if !failures.isEmpty {
+                var details = failures.prefix(4).joined(separator: "\n")
+                if failures.count > 4 {
+                    details += "\nAnd \((failures.count - 4).formatted()) more."
+                }
+                message = "Moved \(moved.count.formatted()) of \(targets.count.formatted()) files to Trash.\n\n\(details)"
             }
         }
     }
@@ -273,6 +319,15 @@ final class AppModel: NSObject, ObservableObject {
 enum StorageFormat {
     static func bytes(_ bytes: Int64) -> String {
         bytes.formatted(.byteCount(style: .file, spellsOutZero: false))
+    }
+
+    static func gigabytes(_ bytes: Int64) -> String {
+        let value = Double(bytes) / 1_000_000_000
+        let format = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...2))
+        if value > 0, value < 0.01 {
+            return "<\(0.01.formatted(format)) GB"
+        }
+        return "\(value.formatted(format)) GB"
     }
 
     static func percent(_ fraction: Double) -> String {

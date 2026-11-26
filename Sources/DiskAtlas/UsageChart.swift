@@ -39,16 +39,7 @@ private struct ChartSurface: View {
     let select: (DiskNode) -> Void
     @ViewState private var hoveredIndex: Int?
 
-    private static let colors: [Color] = [
-        Color(red: 0.10, green: 0.57, blue: 0.43),
-        Color(red: 0.20, green: 0.46, blue: 0.74),
-        Color(red: 0.79, green: 0.45, blue: 0.17),
-        Color(red: 0.52, green: 0.38, blue: 0.73),
-        Color(red: 0.15, green: 0.57, blue: 0.64),
-        Color(red: 0.73, green: 0.33, blue: 0.47),
-        Color(red: 0.45, green: 0.54, blue: 0.24),
-        Color(red: 0.53, green: 0.39, blue: 0.29)
-    ]
+    @Environment(\.atlasStyle) private var style
 
     var body: some View {
         ZStack {
@@ -57,13 +48,13 @@ private struct ChartSurface: View {
                     context.fill(track, with: .color(.secondary.opacity(0.10)))
                 }
                 for (index, cell) in layout.cells.enumerated() {
-                    let palette = cell.colorIndex.map { Self.colors[$0 % Self.colors.count] }
+                    let palette = cell.colorIndex.map { style.chartColors[$0 % style.chartColors.count] }
                     let opacity = hoveredIndex == index
                         ? 1 : max(0.42, 0.92 - Double(cell.depth) * 0.14)
                     context.fill(cell.path, with: .color(palette?.opacity(opacity)
                                                           ?? Color.secondary.opacity(hoveredIndex == index ? 0.65 : 0.35)))
                     if mode == .rings {
-                        context.stroke(cell.path, with: .color(AtlasStyle.panel), lineWidth: 1.6)
+                        context.stroke(cell.path, with: .color(style.panel), lineWidth: 1.6)
                     }
                     if let bounds = cell.labelBounds, bounds.width >= 65, bounds.height >= 24 {
                         let label = Text(cell.title)
@@ -72,7 +63,15 @@ private struct ChartSurface: View {
                         var labelContext = context
                         labelContext.clip(to: Path(bounds.insetBy(dx: 6, dy: 0)))
                         let resolved = labelContext.resolve(label)
-                        labelContext.draw(resolved, at: CGPoint(x: bounds.minX + 8, y: bounds.midY),
+                        if style.chartLabelsUseBackdrop {
+                            let measured = resolved.measure(in: bounds.size)
+                            let backdrop = CGRect(x: bounds.minX + 6, y: bounds.midY - 9,
+                                                  width: min(measured.width + 10, bounds.width - 12), height: 18)
+                            labelContext.fill(Path(roundedRect: backdrop, cornerRadius: 4),
+                                              with: .color(.black.opacity(0.72)))
+                        }
+                        let inset: CGFloat = style.chartLabelsUseBackdrop ? 11 : 8
+                        labelContext.draw(resolved, at: CGPoint(x: bounds.minX + inset, y: bounds.midY),
                                           anchor: .leading)
                     }
                 }

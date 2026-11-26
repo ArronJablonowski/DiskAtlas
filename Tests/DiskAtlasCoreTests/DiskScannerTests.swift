@@ -117,6 +117,62 @@ import Testing
         }
     }
 
+    @Test func groupsFileTypesAcrossFoldersAndRanksInBothMetrics() throws {
+        try withFolder { root in
+            let nested = root.appendingPathComponent("Nested", isDirectory: true)
+            try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: false)
+            try Data(repeating: 1, count: 8_192).write(to: root.appendingPathComponent("Guide.PDF"))
+            try Data(repeating: 2, count: 2_048).write(to: nested.appendingPathComponent("Short Guide.pdf"))
+            try Data().write(to: nested.appendingPathComponent(".hidden"))
+            let sparse = root.appendingPathComponent("sparse.bin")
+            try Data().write(to: sparse)
+            let handle = try FileHandle(forWritingTo: sparse)
+            try handle.truncate(atOffset: 10_000_000)
+            try handle.close()
+            try FileManager.default.createSymbolicLink(at: nested.appendingPathComponent("Shortcut.pdf"),
+                                                       withDestinationURL: root.appendingPathComponent("Guide.PDF"))
+
+            let scan = try DiskScanner().scan(root)
+            let inventory = try FileInventory(root: scan.root)
+            let pdf = try #require(inventory.types.first { $0.extensionKey == "pdf" })
+            let extensionless = try #require(inventory.types.first { $0.extensionKey.isEmpty })
+
+            #expect(inventory.files.count == 4)
+            #expect(pdf.count == 2)
+            #expect(pdf.size(.logical) == 10_240)
+            #expect(pdf.size(.allocated) > 0)
+            #expect(extensionless.count == 1)
+            #expect(inventory.size(.logical) == 10_010_240)
+            #expect(inventory.size(.allocated) == pdf.size(.allocated))
+
+            let logical = try inventory.rankedFiles(by: .logical).map { inventory.files[$0].name }
+            #expect(logical == ["sparse.bin", "Guide.PDF", "Short Guide.pdf", ".hidden"])
+            #expect(logical.reversed().first == ".hidden")
+            let allocated = try inventory.rankedFiles(by: .allocated).map { inventory.files[$0].name }
+            #expect(allocated.first == "Guide.PDF")
+
+            let filtered = try inventory.rankedFiles(by: .logical, extensionKey: "pdf", matching: "short")
+            #expect(filtered.map { inventory.files[$0].name } == ["Short Guide.pdf"])
+            let untyped = try inventory.rankedFiles(by: .logical, extensionKey: "")
+            #expect(untyped.map { inventory.files[$0].name } == [".hidden"])
+        }
+    }
+
+    @Test func inventoryKeepsEveryFileInWideRankings() throws {
+        try withFolder { root in
+            for index in 0..<230 {
+                try Data(repeating: 1, count: index).write(to: root.appendingPathComponent("file-\(index).txt"))
+            }
+
+            let inventory = try FileInventory(root: DiskScanner().scan(root).root)
+            let ranks = try inventory.rankedFiles(by: .logical)
+            #expect(ranks.count == 230)
+            #expect(Set(ranks).count == 230)
+            #expect(ranks.first.map { inventory.files[$0].size(.logical) } == 229)
+            #expect(ranks.last.map { inventory.files[$0].size(.logical) } == 0)
+        }
+    }
+
     @Test func stopsWhenCancelled() async throws {
         let root = try makeFolder()
         defer { try? FileManager.default.removeItem(at: root) }

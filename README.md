@@ -21,16 +21,18 @@ ditto -c -k --sequesterRsrc --keepParent 'dist/Disk Atlas.app' dist/DiskAtlas-ma
 
 ## Use it
 
-- **Choose a scan location.** Use the startup disk, Home, a mounted volume, or **Scan Folder…** (⌘O). **Connect to Server** uses macOS’s network share authentication and scans the mounted share.
+- **Choose an appearance.** Open **Theme** to switch between Disk Atlas (Default), Light, Dark, Arctic, Midnight Indigo, and Ember. Dark uses graphite and steel blue. The default uses the original palette and follows macOS’s appearance.
+- **Choose a scan location.** Use the startup disk, Home, a mounted volume, or **Scan Folder…** (⌘O). **Connect to Server** uses macOS’s network share authentication and scans the mounted share. The overview and scan results report free volume space in GB.
 - **Explore the results.** Sort or filter the tree, expand folders in place, or double-click a folder to focus on it. Choose **Rings** or **Treemap**. Hover for names and sizes, or click a folder in the chart to drill down. Use the breadcrumbs or up arrow to go back.
+- **Analyze files.** **File Types** groups regular files by extension and shows their counts and total sizes. Select a type to see its files in **Largest Files**, or browse all files from largest to smallest or in reverse. Both views cover the current folder and all its subfolders.
 - **Compare size metrics.** **On Disk** reads the allocated blocks reported by the filesystem. **File Size** adds up logical byte counts. Sparse files, compression, and shared storage can make these figures differ.
-- **Manage items in Finder.** Right-click an item to open it, reveal it, copy its path, or move it to Trash. Click **Rescan** to refresh the results after moving items to Trash.
+- **Manage items in Finder.** Right-click an item to open it, reveal it, copy its path, or move it to Trash. In **Largest Files**, Command-click to toggle individual files or Shift-click to select a range. Press **⌘Delete** or choose **Move Selected to Trash…** to move them with one confirmation. Click **Rescan** to refresh the results after moving items to Trash.
 
 Startup scans on modern macOS target the writable Data volume. Each scan stays on one filesystem, includes hidden entries subject to permissions, skips symlink targets, and counts hard-linked storage once. Protected paths can produce partial results with details in the scan view. Per-file block counts do not reconcile with volume capacity when APFS snapshots, clone extents, or other shared storage are involved.
 
 ## Scan privacy-protected folders
 
-Open **Disk Access… → Open Full Disk Access**. Enable Disk Atlas in System Settings, or use **+** to add this copy of the app. Choose **Restart Disk Atlas** after changing the setting, or use **Quit & Reopen** if macOS offers it. Full Disk Access handles privacy prompts. The scan still uses your account’s filesystem permissions.
+Open **Disk Access → Open Full Disk Access**. Enable Disk Atlas in System Settings, or use **+** to add this copy of the app. Choose **Restart Disk Atlas** after changing the setting, or use **Quit & Reopen** if macOS offers it. Full Disk Access handles privacy prompts. The scan still uses your account’s filesystem permissions.
 
 ## Implementation plan
 

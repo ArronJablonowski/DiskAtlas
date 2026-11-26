@@ -14,16 +14,18 @@ struct ResultsView: View {
     let result: ScanResult
     let location: ScanLocation
     @ObservedObject var model: AppModel
+    @Environment(\.atlasStyle) private var style
 
     @AppStorage("sizeMetric") private var metric = SizeMetric.allocated
     @AppStorage("chartMode") private var mode = ChartMode.rings
+    @Binding var resultsMode: ResultsMode
     @ViewState private var ancestry: [DiskNode] = []
     @ViewState private var expanded: Set<URL> = []
     @ViewState private var selected: DiskNode?
     @ViewState private var chartScrollTarget: URL?
     @ViewState private var filter = ""
     @ViewState private var sort = SortOrder.largest
-    @ViewState private var pendingTrash: DiskNode?
+    @ViewState private var pendingTrash: [URL]?
     @ViewState private var showingIssues = false
 
     private var current: DiskNode { ancestry.last ?? result.root }
@@ -35,9 +37,19 @@ struct ResultsView: View {
             if result.issueCount > 0 {
                 issueBanner
             }
-            if !ancestry.isEmpty { breadcrumbs }
-            ResultsSplit(tree: table, chart: chartPanel)
-            .background(AtlasStyle.panel, in: RoundedRectangle(cornerRadius: 12))
+            HStack {
+                if !ancestry.isEmpty { breadcrumbs }
+                Spacer()
+                Picker("Results View", selection: $resultsMode) {
+                    ForEach(ResultsMode.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
+                .accessibilityLabel("Results View")
+            }
+            resultsContent
+            .background(style.panel, in: RoundedRectangle(cornerRadius: 12))
             .clipShape(RoundedRectangle(cornerRadius: 12))
             .overlay {
                 RoundedRectangle(cornerRadius: 12).strokeBorder(AtlasStyle.border)
@@ -48,14 +60,40 @@ struct ResultsView: View {
         .padding(.horizontal, 20)
         .padding(.top, 10)
         .padding(.bottom, 12)
-        .confirmationDialog("Move “\(pendingTrash?.name ?? "")” to Trash?", isPresented: Binding(
+        .confirmationDialog(trashTitle, isPresented: Binding(
             get: { pendingTrash != nil },
             set: { if !$0 { pendingTrash = nil } }
-        ), titleVisibility: .visible, presenting: pendingTrash) { node in
-            Button("Move to Trash", role: .destructive) { model.trash(node) }
+        ), titleVisibility: .visible, presenting: pendingTrash) { urls in
+            Button("Move to Trash", role: .destructive) { model.trash(urls) }
             Button("Cancel", role: .cancel) {}
-        } message: { _ in
-            Text("You can restore this item from Trash in Finder.")
+        } message: { urls in
+            Text(trashDetails(urls))
+        }
+    }
+
+    private var trashTitle: String {
+        let urls = pendingTrash ?? []
+        if urls.count == 1, let url = urls.first {
+            return "Move “\(url.lastPathComponent)” to Trash?"
+        }
+        return "Move \(urls.count.formatted()) files to Trash?"
+    }
+
+    private func trashDetails(_ urls: [URL]) -> String {
+        if urls.count == 1 { return "You can restore this item from Trash in Finder." }
+        var names = urls.prefix(5).map(\.lastPathComponent)
+        if urls.count > 5 { names.append("And \((urls.count - 5).formatted()) more.") }
+        return names.joined(separator: "\n") + "\n\nYou can restore these files from Trash in Finder."
+    }
+
+    @ViewBuilder private var resultsContent: some View {
+        if resultsMode == .tree {
+            ResultsSplit(tree: table, chart: chartPanel)
+        } else {
+            FileAnalysisView(folder: current, metric: metric, model: model, mode: $resultsMode) {
+                pendingTrash = $0
+            }
+                .id(current.id)
         }
     }
 
@@ -68,12 +106,19 @@ struct ResultsView: View {
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             }
             Spacer()
-            Picker("Size Metric", selection: $metric) {
-                ForEach(SizeMetric.allCases) { Text($0.rawValue).tag($0) }
+            VStack(alignment: .trailing, spacing: 6) {
+                Picker("Size Metric", selection: $metric) {
+                    ForEach(SizeMetric.allCases) { Text($0.rawValue).tag($0) }
+                }
+                .pickerStyle(.segmented).labelsHidden()
+                .help("On Disk shows allocated blocks. File Size shows logical bytes.")
+                if let capacity = model.scannedVolumeCapacity {
+                    Label("\(StorageFormat.gigabytes(capacity.free)) free on volume", systemImage: "internaldrive")
+                        .font(.system(size: 12)).foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
             }
-            .pickerStyle(.segmented).labelsHidden()
-            .fixedSize()
-            .help("On Disk shows allocated blocks. File Size shows logical bytes.")
+            .fixedSize(horizontal: true, vertical: false)
         }
     }
 
@@ -279,7 +324,7 @@ struct ResultsView: View {
         .font(.system(size: 12))
         .padding(.leading, 10 + CGFloat(min(entry.depth, 7)) * 9)
         .padding(.trailing, 13)
-        .background(selected?.id == node.id ? AtlasStyle.green.opacity(0.15) : .clear)
+        .background(selected?.id == node.id ? style.action.opacity(0.15) : .clear)
         .overlay(alignment: .bottom) {
             Rectangle().fill(AtlasStyle.border.opacity(0.58)).frame(height: 1)
                 .allowsHitTesting(false)
@@ -293,8 +338,8 @@ struct ResultsView: View {
                 NSPasteboard.general.setString(node.url.path, forType: .string)
             }
             Divider()
-            Button("Move to Trash…", role: .destructive) { pendingTrash = node }
-                .disabled(model.trashing)
+            Button("Move to Trash…", role: .destructive) { pendingTrash = [node.url] }
+                .disabled(!model.canTrash(node.url))
         }
     }
 
@@ -339,11 +384,15 @@ struct ResultsView: View {
         let files = current.fileCount
         let folders = max(0, current.directoryCount - 1)
         return HStack {
-            Text(StorageFormat.bytes(current.size(metric))).fontWeight(.semibold)
-            Text("•")
-            Text("\(files.formatted()) \(files == 1 ? "file" : "files")")
-            Text("•")
-            Text("\(folders.formatted()) \(folders == 1 ? "folder" : "folders")")
+            if resultsMode == .tree {
+                Text(StorageFormat.bytes(current.size(metric))).fontWeight(.semibold)
+                Text("•")
+                Text("\(files.formatted()) \(files == 1 ? "file" : "files")")
+                Text("•")
+                Text("\(folders.formatted()) \(folders == 1 ? "folder" : "folders")")
+            } else {
+                Text("Regular files in this folder and its subfolders")
+            }
             Spacer()
             if model.trashing {
                 ProgressView().controlSize(.small)
