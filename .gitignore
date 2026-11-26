@@ -1,0 +1,4 @@
+.build/
+/dist/*
+!/dist/DiskAtlas-macOS-arm64.zip
+.DS_Store

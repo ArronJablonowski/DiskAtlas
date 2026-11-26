@@ -1,0 +1,44 @@
+# Disk Atlas
+
+Disk Atlas is a native macOS disk usage analyzer inspired by [GNOME Disk Usage Analyzer](https://apps.gnome.org/Baobab/). It runs locally and requires macOS 14 or later.
+
+## Run it
+
+Extract [DiskAtlas-macOS-arm64.zip](dist/DiskAtlas-macOS-arm64.zip) and open **Disk Atlas.app** in Finder. This archive is for Apple Silicon Macs running macOS 14 or later. It contains an ad-hoc-signed build for local use.
+
+To build from source, use an Xcode or Command Line Tools installation with Swift 6.
+
+```sh
+./scripts/build-app.sh
+open 'dist/Disk Atlas.app'
+```
+
+The script builds for the current Mac and ad-hoc signs the app. To refresh the tracked archive after building on Apple Silicon, run the following.
+
+```sh
+ditto -c -k --sequesterRsrc --keepParent 'dist/Disk Atlas.app' dist/DiskAtlas-macOS-arm64.zip
+```
+
+## Use it
+
+- **Choose a scan location.** Use the startup disk, Home, a mounted volume, or **Scan Folder…** (⌘O). **Connect to Server** uses macOS’s network share authentication and scans the mounted share.
+- **Explore the results.** Sort or filter the tree, expand folders in place, or double-click a folder to focus on it. Choose **Rings** or **Treemap**. Hover for names and sizes, or click a folder in the chart to drill down. Use the breadcrumbs or up arrow to go back.
+- **Compare size metrics.** **On Disk** reads the allocated blocks reported by the filesystem. **File Size** adds up logical byte counts. Sparse files, compression, and shared storage can make these figures differ.
+- **Manage items in Finder.** Right-click an item to open it, reveal it, copy its path, or move it to Trash. Click **Rescan** to refresh the results after moving items to Trash.
+
+Startup scans on modern macOS target the writable Data volume. Each scan stays on one filesystem, includes hidden entries subject to permissions, skips symlink targets, and counts hard-linked storage once. Protected paths can produce partial results with details in the scan view. Per-file block counts do not reconcile with volume capacity when APFS snapshots, clone extents, or other shared storage are involved.
+
+## Scan privacy-protected folders
+
+Open **Disk Access… → Open Full Disk Access**. Enable Disk Atlas in System Settings, or use **+** to add this copy of the app. Choose **Restart Disk Atlas** after changing the setting, or use **Quit & Reopen** if macOS offers it. Full Disk Access handles privacy prompts. The scan still uses your account’s filesystem permissions.
+
+## Implementation plan
+
+1. Separate the filesystem scanner from the UI. Collect logical and allocated sizes, propagate partial-read errors, and report progress from a cancellable background task.
+2. Build the location picker and storage overview with macOS volume discovery, a system folder picker, and network mounts through NetFS.
+3. Tie the expandable results tree to interactive charts, breadcrumb navigation, and Finder actions.
+4. Package a local app bundle and verify scanner behavior with filesystem fixtures and the main workflows in the app.
+
+```sh
+swift test --disable-xctest
+```
