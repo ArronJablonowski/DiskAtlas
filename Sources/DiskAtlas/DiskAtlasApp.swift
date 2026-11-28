@@ -30,6 +30,11 @@ struct DiskAtlasApp: App {
                     .disabled(!model.running)
             }
         }
+
+        Settings {
+            AtlasSettingsView()
+                .background { WindowAppearance(scheme: appearance.colorScheme) }
+        }
     }
 }
 

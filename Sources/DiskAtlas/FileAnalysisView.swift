@@ -157,6 +157,7 @@ private struct RankedFilesView: View {
     @ObservedObject var model: AppModel
     let requestTrash: ([URL]) -> Void
     @Environment(\.atlasStyle) private var style
+    @AppStorage(TrashIconPreference.largestFiles) private var showTrashIcons = true
 
     @ViewState private var query = ""
     @ViewState private var order = Order.largest
@@ -382,14 +383,16 @@ private struct RankedFilesView: View {
             }
             .buttonStyle(.borderless)
             .help("Reveal in Finder")
-            Button {
-                requestTrash([file.url])
-            } label: {
-                Label("Move \(file.name) to Trash", systemImage: "trash").labelStyle(.iconOnly)
+            if showTrashIcons {
+                Button {
+                    requestTrash([file.url])
+                } label: {
+                    Label("Move \(file.name) to Trash", systemImage: "trash").labelStyle(.iconOnly)
+                }
+                .buttonStyle(.borderless)
+                .help("Move to Trash…")
+                .disabled(!canTrash)
             }
-            .buttonStyle(.borderless)
-            .help("Move to Trash…")
-            .disabled(!canTrash)
         }
         .font(.system(size: 12))
         .padding(.horizontal, 14)

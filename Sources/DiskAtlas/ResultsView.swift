@@ -19,6 +19,7 @@ struct ResultsView: View {
 
     @AppStorage("sizeMetric") private var metric = SizeMetric.allocated
     @AppStorage("chartMode") private var mode = ChartMode.rings
+    @AppStorage(TrashIconPreference.folderTree) private var showTrashIcons = true
     @Binding var resultsMode: ResultsMode
     @ViewState private var ancestry: [DiskNode] = []
     @ViewState private var expanded: Set<URL> = []
@@ -225,7 +226,9 @@ struct ResultsView: View {
                 }
                 .frame(width: 77, alignment: .trailing)
                 Text("Share").frame(width: 57, alignment: .trailing)
-                Spacer().frame(width: trashColumnWidth - 5)
+                if showTrashIcons {
+                    Spacer().frame(width: trashColumnWidth - 5)
+                }
             }
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(.secondary)
@@ -324,18 +327,20 @@ struct ResultsView: View {
             .buttonStyle(.plain)
             .accessibilityAddTraits(selected?.id == node.id ? .isSelected : [])
             .simultaneousGesture(TapGesture(count: 2).onEnded { activate(node) })
-            Button {
-                pendingTrash = [node.url]
-            } label: {
-                Label("Move \(node.name) to Trash", systemImage: "trash")
-                    .labelStyle(.iconOnly)
-                    .foregroundStyle(.secondary)
-                    .frame(width: trashColumnWidth, height: rowHeight)
-                    .contentShape(Rectangle())
+            if showTrashIcons {
+                Button {
+                    pendingTrash = [node.url]
+                } label: {
+                    Label("Move \(node.name) to Trash", systemImage: "trash")
+                        .labelStyle(.iconOnly)
+                        .foregroundStyle(.secondary)
+                        .frame(width: trashColumnWidth, height: rowHeight)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help("Move to Trash…")
+                .disabled(!model.canTrash(node.url))
             }
-            .buttonStyle(.plain)
-            .help("Move to Trash…")
-            .disabled(!model.canTrash(node.url))
         }
         .font(.system(size: 12))
         .padding(.leading, 10 + CGFloat(min(entry.depth, 7)) * 9)
