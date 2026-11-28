@@ -263,40 +263,41 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     func canTrash(_ url: URL) -> Bool {
-        guard !trashing, let root = result?.root.url, url.path != root.path else { return false }
+        guard !trashing, let root = result?.root.url,
+              url.path != root.path, url.pathComponents.starts(with: root.pathComponents) else { return false }
         return !wasTrashed(url)
     }
 
     func trash(_ urls: [URL]) {
-        guard !trashing, let root = result?.root.url else { return }
-        let rootComponents = root.pathComponents
-        let targets = Set(urls).filter { canTrash($0) && $0.pathComponents.starts(with: rootComponents) }
-            .sorted { $0.path < $1.path }
+        guard let result else { return }
+        let targets = Set(urls).filter(canTrash).sorted { $0.path < $1.path }
         guard !targets.isEmpty else { return }
 
         trashing = true
         let token = generation
         let move = Task.detached(priority: .userInitiated) {
-            var moved: Set<String> = []
+            var moved: Set<URL> = []
             var failures: [String] = []
             for url in targets {
                 do {
                     try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-                    moved.insert(url.path)
+                    moved.insert(url)
                 } catch {
                     failures.append(targets.count == 1
                                     ? error.localizedDescription
                                     : "\(url.lastPathComponent) — \(error.localizedDescription)")
                 }
             }
-            return (moved, failures)
+            let updated = moved.isEmpty ? nil : result.removingItems(at: moved)
+            return (moved, failures, updated)
         }
 
         Task { [weak self] in
-            let (moved, failures) = await move.value
+            let (moved, failures, updated) = await move.value
             guard let self else { return }
-            if generation == token, !moved.isEmpty {
-                trashedPaths.formUnion(moved)
+            if generation == token, let updated {
+                self.result = updated
+                trashedPaths.formUnion(moved.map(\.path))
             }
             trashing = false
             if targets.count == 1 {

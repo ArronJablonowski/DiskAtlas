@@ -12,39 +12,51 @@ enum ResultsMode: String, CaseIterable, Identifiable {
 }
 
 struct FileAnalysisView: View {
+    private struct Snapshot {
+        let inventory: FileInventory
+        let trashedPaths: Set<String>
+    }
+
     let folder: DiskNode
     let metric: SizeMetric
     @ObservedObject var model: AppModel
     @Binding var mode: ResultsMode
     let requestTrash: ([URL]) -> Void
-    @ViewState private var inventory: FileInventory?
+    @ViewState private var snapshot: Snapshot?
     @ViewState private var selectedType: String?
 
     var body: some View {
         Group {
-            if let inventory {
-                if inventory.files.isEmpty {
+            if let snapshot {
+                let ready = snapshot.trashedPaths == model.trashedPaths
+                let inventory = snapshot.inventory
+                if ready && inventory.files.isEmpty {
                     ContentUnavailableView("No Files", systemImage: "doc",
                                            description: Text("This folder has no regular files in the scan."))
-                } else if mode == .types {
+                } else if mode == .largest {
+                    RankedFilesView(inventory: inventory, metric: metric,
+                                    inventoryVersion: snapshot.trashedPaths, updating: !ready,
+                                    selectedType: $selectedType, model: model, requestTrash: requestTrash)
+                } else if ready {
                     fileTypes(inventory)
                 } else {
-                    RankedFilesView(inventory: inventory, metric: metric,
-                                    selectedType: $selectedType, model: model, requestTrash: requestTrash)
+                    ProgressView("Updating file details…")
                 }
             } else {
                 ProgressView("Preparing file details…")
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .task(id: folder.id) {
-            inventory = nil
+        .task(id: model.trashedPaths) {
+            let trashedPaths = model.trashedPaths
             let root = folder
-            let snapshot = try? await withThrowingTaskGroup(of: FileInventory.self) { group in
+            let inventory = try? await withThrowingTaskGroup(of: FileInventory.self) { group in
                 group.addTask { try FileInventory(root: root) }
                 return try await group.next()
             }
-            if !Task.isCancelled { inventory = snapshot }
+            if !Task.isCancelled, let inventory {
+                snapshot = Snapshot(inventory: inventory, trashedPaths: trashedPaths)
+            }
         }
     }
 
@@ -123,6 +135,12 @@ private struct RankedFilesView: View {
         let metric: SizeMetric
         let type: String?
         let query: String
+        let inventoryVersion: Set<String>
+    }
+
+    private struct Ranking {
+        let request: Request
+        let indices: [Int]
     }
 
     private enum Order: String, CaseIterable, Identifiable {
@@ -133,6 +151,8 @@ private struct RankedFilesView: View {
 
     let inventory: FileInventory
     let metric: SizeMetric
+    let inventoryVersion: Set<String>
+    let updating: Bool
     @Binding var selectedType: String?
     @ObservedObject var model: AppModel
     let requestTrash: ([URL]) -> Void
@@ -140,25 +160,28 @@ private struct RankedFilesView: View {
 
     @ViewState private var query = ""
     @ViewState private var order = Order.largest
-    @ViewState private var ranking: [Int]?
+    @ViewState private var ranking: Ranking?
     @ViewState private var page = 0
     @ViewState private var selectedURLs: Set<URL> = []
     @ViewState private var selectionAnchor: URL?
 
     private let pageSize = 200
     private var request: Request {
-        Request(metric: metric, type: selectedType, query: query.trimmingCharacters(in: .whitespacesAndNewlines))
+        Request(metric: metric, type: selectedType, query: query.trimmingCharacters(in: .whitespacesAndNewlines),
+                inventoryVersion: inventoryVersion)
     }
 
     var body: some View {
         VStack(spacing: 0) {
             controls
             Divider()
-            if let ranking {
-                if ranking.isEmpty {
+            if updating {
+                ProgressView("Updating file details…").frame(maxHeight: .infinity)
+            } else if let ranking, ranking.request == request {
+                if ranking.indices.isEmpty {
                     ContentUnavailableView("No Matching Files", systemImage: "magnifyingglass")
                 } else {
-                    list(ranking)
+                    list(ranking.indices)
                 }
             } else {
                 ProgressView("Ranking files…").frame(maxHeight: .infinity)
@@ -180,7 +203,9 @@ private struct RankedFilesView: View {
                     }
                     return try await group.next()
                 }
-                if !Task.isCancelled { ranking = snapshot }
+                if !Task.isCancelled, let snapshot {
+                    ranking = Ranking(request: request, indices: snapshot)
+                }
             } catch {
                 // SwiftUI cancels this work when the inputs change or the view closes.
             }

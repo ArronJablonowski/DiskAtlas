@@ -117,6 +117,37 @@ import Testing
         }
     }
 
+    @Test func removesTrashedItemsFromSnapshotAndUpdatesAncestorTotals() throws {
+        try withFolder { root in
+            let downloads = root.appendingPathComponent("Downloads", isDirectory: true)
+            let removedFolder = downloads.appendingPathComponent("Video", isDirectory: true)
+            try FileManager.default.createDirectory(at: removedFolder, withIntermediateDirectories: true)
+            let removedFile = downloads.appendingPathComponent("Archive.zip")
+            try Data(repeating: 1, count: 4096).write(to: removedFile)
+            try Data(repeating: 1, count: 8192).write(to: removedFolder.appendingPathComponent("Movie.mov"))
+            try Data(repeating: 1, count: 512).write(to: downloads.appendingPathComponent("Video Notes.txt"))
+            try Data(repeating: 1, count: 1024).write(to: root.appendingPathComponent("Guide.pdf"))
+
+            let original = try DiskScanner().scan(root)
+            let originalDownloads = try #require(original.root.children.first { $0.name == "Downloads" })
+            let removed = originalDownloads.children.filter { ["Video", "Archive.zip"].contains($0.name) }
+            let updated = original.removingItems(at: Set(removed.map(\.url)))
+            let updatedDownloads = try #require(updated.root.path(to: originalDownloads)?.last)
+            let inventory = try FileInventory(root: updated.root)
+
+            #expect(removed.count == 2)
+            #expect(updatedDownloads.children.map(\.name) == ["Video Notes.txt"])
+            #expect(updatedDownloads.logical == 512)
+            #expect(updated.root.logical == 1536)
+            #expect(updated.root.allocated == original.root.allocated - removed.reduce(0) { $0 + $1.allocated })
+            #expect(updated.root.fileCount == 2)
+            #expect(updated.root.directoryCount == 2)
+            #expect(Set(inventory.files.map(\.name)) == ["Video Notes.txt", "Guide.pdf"])
+            #expect(original.root.fileCount == 4)
+            #expect(FileManager.default.fileExists(atPath: removedFile.path))
+        }
+    }
+
     @Test func groupsFileTypesAcrossFoldersAndRanksInBothMetrics() throws {
         try withFolder { root in
             let nested = root.appendingPathComponent("Nested", isDirectory: true)

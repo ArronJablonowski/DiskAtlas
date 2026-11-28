@@ -60,6 +60,57 @@ public struct ScanResult: Sendable {
     public let root: DiskNode
     public let issueCount: Int
     public let issues: [ScanIssue]
+
+    /// Updates the existing snapshot after items are moved to Trash.
+    public func removingItems(at urls: Set<URL>) -> ScanResult {
+        let rootPath = root.url.path
+        let prefix = rootPath == "/" ? rootPath : rootPath + "/"
+        var removed: Set<String> = []
+        var affectedFolders: Set<String> = []
+        for url in urls where url.path != rootPath && url.path.hasPrefix(prefix) {
+            removed.insert(url.path)
+            var parent = url.deletingLastPathComponent()
+            while affectedFolders.insert(parent.path).inserted && parent.path != rootPath {
+                parent.deleteLastPathComponent()
+            }
+        }
+        return ScanResult(root: root.removingItems(removed, in: affectedFolders),
+                          issueCount: issueCount, issues: issues)
+    }
+}
+
+private extension DiskNode {
+    func removingItems(_ removed: Set<String>, in affectedFolders: Set<String>) -> DiskNode {
+        guard affectedFolders.contains(url.path) else { return self }
+        var allocated = self.allocated
+        var logical = self.logical
+        var files = fileCount
+        var directories = directoryCount
+        var remaining: [DiskNode] = []
+        remaining.reserveCapacity(children.count)
+
+        // Retain each folder's own allocation and reuse untouched subtrees.
+        for child in children {
+            let path = child.url.path
+            if removed.contains(path) {
+                allocated -= child.allocated
+                logical -= child.logical
+                files -= child.fileCount
+                directories -= child.directoryCount
+            } else if affectedFolders.contains(path) {
+                let updated = child.removingItems(removed, in: affectedFolders)
+                allocated -= child.allocated - updated.allocated
+                logical -= child.logical - updated.logical
+                files -= child.fileCount - updated.fileCount
+                directories -= child.directoryCount - updated.directoryCount
+                remaining.append(updated)
+            } else {
+                remaining.append(child)
+            }
+        }
+        return DiskNode(url: url, kind: kind, allocated: allocated, logical: logical,
+                        fileCount: files, directoryCount: directories, children: remaining)
+    }
 }
 
 public struct DiskScanner: Sendable {

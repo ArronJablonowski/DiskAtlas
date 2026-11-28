@@ -10,6 +10,7 @@ struct ResultsView: View {
     }
 
     private enum SortOrder { case largest, smallest, name, reverseName }
+    private let trashColumnWidth: CGFloat = 26
 
     let result: ScanResult
     let location: ScanLocation
@@ -60,6 +61,7 @@ struct ResultsView: View {
         .padding(.horizontal, 20)
         .padding(.top, 10)
         .padding(.bottom, 12)
+        .onChange(of: model.trashedPaths) { _, _ in refreshNavigationAfterTrash() }
         .confirmationDialog(trashTitle, isPresented: Binding(
             get: { pendingTrash != nil },
             set: { if !$0 { pendingTrash = nil } }
@@ -90,10 +92,11 @@ struct ResultsView: View {
         if resultsMode == .tree {
             ResultsSplit(tree: table, chart: chartPanel)
         } else {
-            FileAnalysisView(folder: current, metric: metric, model: model, mode: $resultsMode) {
+            let folder = ancestry.reversed().lazy.compactMap { result.root.path(to: $0)?.last }.first ?? result.root
+            FileAnalysisView(folder: folder, metric: metric, model: model, mode: $resultsMode) {
                 pendingTrash = $0
             }
-                .id(current.id)
+            .id(folder.id)
         }
     }
 
@@ -222,6 +225,7 @@ struct ResultsView: View {
                 }
                 .frame(width: 77, alignment: .trailing)
                 Text("Share").frame(width: 57, alignment: .trailing)
+                Spacer().frame(width: trashColumnWidth - 5)
             }
             .font(.system(size: 11, weight: .semibold))
             .foregroundStyle(.secondary)
@@ -320,6 +324,18 @@ struct ResultsView: View {
             .buttonStyle(.plain)
             .accessibilityAddTraits(selected?.id == node.id ? .isSelected : [])
             .simultaneousGesture(TapGesture(count: 2).onEnded { activate(node) })
+            Button {
+                pendingTrash = [node.url]
+            } label: {
+                Label("Move \(node.name) to Trash", systemImage: "trash")
+                    .labelStyle(.iconOnly)
+                    .foregroundStyle(.secondary)
+                    .frame(width: trashColumnWidth, height: rowHeight)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .help("Move to Trash…")
+            .disabled(!model.canTrash(node.url))
         }
         .font(.system(size: 12))
         .padding(.leading, 10 + CGFloat(min(entry.depth, 7)) * 9)
@@ -398,7 +414,7 @@ struct ResultsView: View {
                 ProgressView().controlSize(.small)
                 Text("Moving to Trash…")
             } else if model.needsRescan {
-                Text("Items moved to Trash. Click Rescan to update results.")
+                Text("Items moved to Trash. Rescan to check for other changes.")
             }
         }
         .foregroundStyle(.secondary).font(.system(size: 11))
@@ -480,6 +496,19 @@ struct ResultsView: View {
     private func navigate(upTo depth: Int) {
         ancestry = Array(ancestry.prefix(depth))
         resetNavigation()
+    }
+
+    private func refreshNavigationAfterTrash() {
+        let survivingFolder = ancestry.last { !model.wasTrashed($0.url) }
+        let updatedAncestry = survivingFolder.flatMap { result.root.path(to: $0) } ?? []
+        if ancestry.last?.id != updatedAncestry.last?.id {
+            resetNavigation()
+        } else {
+            expanded = expanded.filter { !model.wasTrashed($0) }
+            if let selected { self.selected = (updatedAncestry.last ?? result.root).path(to: selected)?.last }
+            if let chartScrollTarget, model.wasTrashed(chartScrollTarget) { self.chartScrollTarget = nil }
+        }
+        ancestry = updatedAncestry
     }
 
     private func resetNavigation() {
