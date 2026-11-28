@@ -6,7 +6,7 @@ Disk Atlas is a native macOS disk usage analyzer inspired by [GNOME Disk Usage A
 
 ## Run it
 
-Extract [DiskAtlas-macOS-arm64.zip](dist/DiskAtlas-macOS-arm64.zip) and open **Disk Atlas.app** in Finder. This archive is for Apple Silicon Macs running macOS 14 or later. The build is ad-hoc signed and lacks Apple notarization.
+Download [DiskAtlas-macOS-arm64.zip](https://github.com/ArronJablonowski/DiskAtlas/releases/latest/download/DiskAtlas-macOS-arm64.zip), extract it, and open **Disk Atlas.app** in Finder. This archive is for Apple Silicon Macs running macOS 14 or later. The build is ad-hoc signed and lacks Apple notarization.
 
 ### If macOS says Apple could not verify Disk Atlas
 
