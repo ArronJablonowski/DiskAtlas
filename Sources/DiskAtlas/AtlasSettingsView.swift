@@ -6,7 +6,7 @@ enum TrashIconPreference {
 }
 
 struct AtlasSettingsView: View {
-    @AppStorage(TrashIconPreference.folderTree) private var showInFolderTree = true
+    @AppStorage(TrashIconPreference.folderTree) private var showInFolderTree = false
     @AppStorage(TrashIconPreference.largestFiles) private var showInLargestFiles = true
 
     var body: some View {

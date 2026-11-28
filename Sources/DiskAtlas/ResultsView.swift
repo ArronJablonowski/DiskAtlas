@@ -19,7 +19,7 @@ struct ResultsView: View {
 
     @AppStorage("sizeMetric") private var metric = SizeMetric.allocated
     @AppStorage("chartMode") private var mode = ChartMode.rings
-    @AppStorage(TrashIconPreference.folderTree) private var showTrashIcons = true
+    @AppStorage(TrashIconPreference.folderTree) private var showTrashIcons = false
     @Binding var resultsMode: ResultsMode
     @ViewState private var ancestry: [DiskNode] = []
     @ViewState private var expanded: Set<URL> = []
