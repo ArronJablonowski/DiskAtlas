@@ -2,15 +2,15 @@
 
 Disk Atlas is a native macOS disk usage analyzer inspired by [GNOME Disk Usage Analyzer](https://apps.gnome.org/Baobab/). It runs locally and requires macOS 14 or later.
 
-[![Download for macOS](https://img.shields.io/badge/Download%20for%20macOS-0F7D61?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/ArronJablonowski/DiskAtlas/releases/latest/download/DiskAtlas-macOS-arm64.zip)
+[![Download for macOS](https://img.shields.io/badge/Download%20for%20macOS-0F7D61?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/ArronJablonowski/DiskAtlas/releases/latest/download/DiskAtlas-macOS-universal.zip)
 
-**Requires an Apple Silicon Mac running macOS 14 or later.**
+**Supports Apple Silicon and Intel Macs running macOS 14 or later.**
 
 ![Disk Atlas in its default theme on macOS in dark mode, showing a sample folder tree and rings chart](docs/images/default-theme.png)
 
 ## Run it
 
-Download [DiskAtlas-macOS-arm64.zip](https://github.com/ArronJablonowski/DiskAtlas/releases/latest/download/DiskAtlas-macOS-arm64.zip), extract it, and open **Disk Atlas.app** in Finder. This archive is for Apple Silicon Macs running macOS 14 or later. The build is ad-hoc signed and lacks Apple notarization.
+Download [DiskAtlas-macOS-universal.zip](https://github.com/ArronJablonowski/DiskAtlas/releases/latest/download/DiskAtlas-macOS-universal.zip), extract it, and open **Disk Atlas.app** in Finder. This archive supports Apple Silicon and Intel Macs running macOS 14 or later. The build is ad-hoc signed and lacks Apple notarization.
 
 ### If macOS says Apple could not verify Disk Atlas
 
