@@ -4,7 +4,10 @@ This review covers the filesystem scanner, scan snapshots, Finder and Trash acti
 
 ## Changes
 
-- Finder and Trash actions check scan membership, exact filesystem filename spelling, canonical parent paths, every ancestor's device and inode, creation timestamps, and file modification timestamps and sizes. Changed paths require another scan. Directories, application bundles, executable files, symbolic links, and special files are revealed in Finder when opened from the results. This prevents an application bundle from launching through the folder action labeled Open in Finder.
+- Finder and Trash actions walk the scanned directory chain using open handles. Each directory must match the recorded device, inode and birth time. The kernel rejects symlinks in directory paths. Files must also match their recorded size, modification time and status change time. A selected folder's status change time is checked before moving it.
+- Trash moves first enter a uniquely named private staging directory inside Trash. The moved entry is verified before publication. A failed rollback retains the entry in staging and reports its full recovery path. Empty staging directories are removed. All moves use exclusive descriptor-relative renames.
+- Trash moves use a same-volume, user-owned Trash directory with private mode bits. The app uses an exclusive rename relative to both open directories. It never overwrites an existing Trash entry or falls back to permanent deletion. Name collisions receive a unique suffix. Filesystems without the required support may reject the operation.
+- Disk Atlas only reveals scanned files in Finder. It does not ask LaunchServices to open them. This also covers non-executable profiles and automation documents. Hidden Unicode formatting and control characters are escaped in file labels and confirmation dialogs. Copy Path automatically quotes paths containing hidden controls. Copy Shell-Quoted Path provides a literal argument for POSIX-compatible shells, including embedded quotes and shell syntax.
 - Scans use directory descriptors and no-follow metadata operations. Invalid UTF-8 filenames are skipped and reported instead of being converted to a potentially different filename.
 - Storage arithmetic rejects overflow. Scans have limits of 5,000,000 items, 100,000 entries per directory, and 256 path components. Reaching an enumeration limit reports incomplete results. Overflow ends the scan with an error. The core scanner accepts explicit item limits for callers with different resource budgets.
 - Server addresses are validated in both the view and model. Embedded credentials, control characters, queries, fragments, unsupported protocols, and invalid ports are rejected. Authentication uses the macOS mount dialog.
@@ -13,11 +16,13 @@ This review covers the filesystem scanner, scan snapshots, Finder and Trash acti
 
 ## Verification
 
-The automated suite covers ancestor replacement with an unchanged target inode, changed files, symlink swaps, stale selections, invalid root URLs, storage overflow, scan limits, network address validation, hard links, sparse files, cancellation, unreadable folders, inventory ranking, and snapshot removal. The invalid filename test exercises enumeration when the filesystem permits such names and verifies rejection by the filesystem otherwise.
+The automated suite covers forced parent and leaf swaps during a move, collisions, unsafe Trash destinations, restored modification times, misleading Unicode filenames, ancestor replacement with an unchanged target inode, changed files, symlink swaps, stale selections, invalid root URLs, storage overflow, scan limits, network address validation, hard links, sparse files, cancellation, unreadable folders, inventory ranking, and snapshot removal. The invalid filename test exercises enumeration when the filesystem permits such names and verifies rejection by the filesystem otherwise.
 
 ## Remaining limits
 
-FileManager's Trash operation and LaunchServices opening use paths. Another process with permission to modify a parent directory can still race the interval between validation and the system operation. These checks reduce risk and do not make those operations atomic. File contents and directory trees can also change during a scan.
+A parent swap after validation cannot redirect the descriptor-relative rename. The final filename can still be replaced during the operation. Disk Atlas verifies the item in private staging and attempts an exclusive rollback on mismatch. A concurrent change can prevent recovery. The error then includes the retained item’s exact recovery path. Private mode bits do not isolate other processes running as the same account. Direct moves may lack Finder’s Put Back metadata. Drag the item out of Trash to restore it.
+
+Finder selection still uses a path and can show a replacement. File timestamps are metadata checks, not content hashes. Timestamp precision varies across filesystems. A scan cannot freeze a folder’s descendants or prevent concurrent writes. Trash confirmations explicitly state that folders include all current contents, including additions since scanning.
 
 Network shares and filesystem drivers remain trust boundaries. A blocked filesystem call may not return promptly, and resource limits cannot impose a strict time or memory bound on the OS. HTTP, AFP, SMB, and NFS transport security depends on the selected protocol, server, and system configuration. HTTPS WebDAV remains supported.
 

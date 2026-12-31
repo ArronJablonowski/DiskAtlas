@@ -342,7 +342,7 @@ private struct RankedFilesView: View {
         let isSelected = selectedURLs.contains(file.url)
         let canTrash = model.canTrash(file.url)
         return HStack(spacing: 10) {
-            Toggle("Select \(file.name)", isOn: Binding(
+            Toggle("Select \(file.name.safeDisplay)", isOn: Binding(
                 get: { selectedURLs.contains(file.url) },
                 set: { selected in
                     selectionAnchor = file.url
@@ -360,8 +360,8 @@ private struct RankedFilesView: View {
                 HStack(spacing: 10) {
                     Image(systemName: "doc").foregroundStyle(.secondary)
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(file.name).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
-                        Text(file.url.deletingLastPathComponent().path)
+                        Text(file.name.safeDisplay).fontWeight(.medium).lineLimit(1).truncationMode(.middle)
+                        Text(file.url.deletingLastPathComponent().path.safeDisplay)
                             .font(.system(size: 11)).foregroundStyle(.secondary)
                             .lineLimit(1).truncationMode(.middle)
                     }
@@ -378,7 +378,7 @@ private struct RankedFilesView: View {
             Button {
                 model.reveal(file.url)
             } label: {
-                Label("Reveal \(file.name) in Finder", systemImage: "folder")
+                Label("Reveal \(file.name.safeDisplay) in Finder", systemImage: "folder")
                     .labelStyle(.iconOnly)
             }
             .buttonStyle(.borderless)
@@ -387,7 +387,7 @@ private struct RankedFilesView: View {
                 Button {
                     requestTrash([file.url])
                 } label: {
-                    Label("Move \(file.name) to Trash", systemImage: "trash").labelStyle(.iconOnly)
+                    Label("Move \(file.name.safeDisplay) to Trash", systemImage: "trash").labelStyle(.iconOnly)
                 }
                 .buttonStyle(.borderless)
                 .help("Move to Trash…")
@@ -401,15 +401,20 @@ private struct RankedFilesView: View {
         .contentShape(Rectangle())
         .contextMenu {
             Button("Reveal in Finder") { model.reveal(file.url) }
-            Button("Copy Path") {
+            Button(file.url.path.containsHiddenControls ? "Copy Path (Shell-Quoted)" : "Copy Path") {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(file.url.path, forType: .string)
+                let path = file.url.path
+                NSPasteboard.general.setString(path.containsHiddenControls ? path.shellQuotedPath : path, forType: .string)
+            }
+            Button("Copy Shell-Quoted Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(file.url.path.shellQuotedPath, forType: .string)
             }
             Divider()
             Button("Move to Trash…", role: .destructive) { requestTrash([file.url]) }
                 .disabled(!canTrash)
         }
-        .help(file.url.path)
+        .help(file.url.path.safeDisplay)
     }
 }
 
@@ -422,7 +427,7 @@ private func fileCountLabel(_ count: Int) -> String {
 }
 
 private func typeTitle(_ extensionKey: String) -> String {
-    extensionKey.isEmpty ? "No Extension" : ".\(extensionKey)"
+    extensionKey.isEmpty ? "No Extension" : ".\(extensionKey.safeDisplay)"
 }
 
 private func typeDescription(_ extensionKey: String) -> String? {

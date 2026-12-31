@@ -2,4 +2,5 @@
 /dist/*
 !/dist/DiskAtlas-macOS-arm64.zip
 !/dist/DiskAtlas-macOS-universal.zip
+!/dist/SHA256SUMS
 .DS_Store

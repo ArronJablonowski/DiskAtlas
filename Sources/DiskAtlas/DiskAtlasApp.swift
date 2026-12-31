@@ -176,10 +176,10 @@ struct WorkspaceView: View {
     }
 
     private func locationButton(_ location: ScanLocation) -> some View {
-        sidebarButton(location.title, icon: location.icon, selected: model.location?.id == location.id) {
+        sidebarButton(location.title.safeDisplay, icon: location.icon, selected: model.location?.id == location.id) {
             if model.location?.id != location.id { model.scan(location) }
         }
-        .help(location.url.path)
+        .help(location.url.path.safeDisplay)
     }
 
     private var toolbar: some View {
@@ -242,10 +242,10 @@ struct WorkspaceView: View {
                     Text("Locations").font(.system(size: 18, weight: .semibold))
                         .accessibilityAddTraits(.isHeader)
                     VStack(spacing: 0) {
-                        overviewRow(model.home, detail: model.home.url.path)
+                        overviewRow(model.home, detail: model.home.url.path.safeDisplay)
                         ForEach(model.mounted) { location in
                             Divider().padding(.leading, 62)
-                            overviewRow(location, detail: location.url.path)
+                            overviewRow(location, detail: location.url.path.safeDisplay)
                         }
                         Divider().padding(.leading, 62)
                         Button(action: model.chooseFolder) {
@@ -267,7 +267,7 @@ struct WorkspaceView: View {
     private var capacityCard: some View {
         HStack(spacing: 26) {
             VStack(alignment: .leading, spacing: 12) {
-                Label(model.startup.title, systemImage: "internaldrive")
+                Label(model.startup.title.safeDisplay, systemImage: "internaldrive")
                     .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(style.cardAccent)
                 if let capacity = model.capacity {
@@ -332,7 +332,7 @@ struct WorkspaceView: View {
         Button {
             model.scan(location)
         } label: {
-            locationRow(title: location.title, detail: detail, icon: location.icon)
+            locationRow(title: location.title.safeDisplay, detail: detail, icon: location.icon)
         }
         .buttonStyle(.plain)
     }
@@ -361,18 +361,18 @@ struct WorkspaceView: View {
         VStack(spacing: 14) {
             if model.running {
                 ProgressView().controlSize(.large)
-                Text("Scanning \(location.title)").font(.title2.bold())
+                Text("Scanning \(location.title.safeDisplay)").font(.title2.bold())
                 if let progress = model.progress {
                     Text("\(progress.itemCount.formatted()) items checked").monospacedDigit()
-                    Text(progress.folder.path).lineLimit(1).truncationMode(.middle)
+                    Text(progress.folder.path.safeDisplay).lineLimit(1).truncationMode(.middle)
                         .foregroundStyle(.secondary)
                 }
             } else if let failure = model.failure {
-                ContentUnavailableView("Couldn’t Scan \(location.title)", systemImage: "exclamationmark.triangle",
-                                       description: Text(failure))
+                ContentUnavailableView("Couldn’t Scan \(location.title.safeDisplay)", systemImage: "exclamationmark.triangle",
+                                       description: Text(failure.safeDisplay))
             } else {
                 ContentUnavailableView("Scan Stopped", systemImage: "pause.circle",
-                                       description: Text("Rescan \(location.title) to start again."))
+                                       description: Text("Rescan \(location.title.safeDisplay) to start again."))
             }
         }
         .padding(28)

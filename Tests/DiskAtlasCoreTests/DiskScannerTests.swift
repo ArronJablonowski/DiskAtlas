@@ -4,6 +4,169 @@ import Foundation
 import Testing
 
 @Suite struct DiskScannerTests {
+    @Test func retainsMismatchedItemPrivatelyWhenRollbackIsBlocked() throws {
+        try withMoveFixture { root, node, trash throws in
+            let saved = root.url.appendingPathComponent("Saved")
+            do {
+                try node.moveToTrash(in: root, destination: trash, beforeRename: {
+                    try FileManager.default.moveItem(at: node.url, to: saved)
+                    try Data([2]).write(to: node.url)
+                }, afterStaging: {
+                    try Data([3]).write(to: node.url)
+                })
+                Issue.record("Expected blocked rollback")
+            } catch {
+                let recovery = try #require((error as NSError).userInfo[NSURLErrorKey] as? URL)
+                #expect(try Data(contentsOf: recovery) == Data([2]))
+                var info = stat()
+                try #require(lstat(recovery.deletingLastPathComponent().path, &info) == 0)
+                #expect(info.st_mode & 0o077 == 0)
+            }
+            #expect(try Data(contentsOf: saved) == Data([1]))
+            #expect(try Data(contentsOf: node.url) == Data([3]))
+            #expect(!FileManager.default.fileExists(atPath: trash.appendingPathComponent(node.name).path))
+        }
+    }
+
+    @Test func quotedPathsRemainOneLiteralShellArgument() throws {
+        let path = "/tmp/a'\n$(printf unexpected); * \\ file"
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/sh")
+        process.arguments = ["-c", "printf '%s' " + path.shellQuotedPath]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        try process.run()
+        let output = pipe.fileHandleForReading.readDataToEndOfFile()
+        process.waitUntilExit()
+        #expect(process.terminationStatus == 0)
+        #expect(String(decoding: output, as: UTF8.self) == path)
+        #expect(path.containsHiddenControls)
+        #expect(!"/tmp/ordinary.txt".containsHiddenControls)
+    }
+
+    @Test func rejectsRestoredModificationTime() throws {
+        try withFolder { root in
+            let file = root.appendingPathComponent("sample.txt")
+            try Data("SAFE".utf8).write(to: file)
+            let scan = try DiskScanner().scan(root)
+            let node = try #require(scan.root.descendant(at: file))
+            var info = stat()
+            try #require(lstat(file.path, &info) == 0)
+            usleep(10_000)
+            let handle = try FileHandle(forWritingTo: file)
+            try handle.write(contentsOf: Data("EDIT".utf8))
+            try handle.close()
+            let times = [info.st_atimespec, info.st_mtimespec]
+            try #require(utimensat(AT_FDCWD, file.path, times, 0) == 0)
+            #expect(throws: CocoaError.self) { try node.validatedActionURL(in: scan.root) }
+        }
+    }
+
+    @Test func displaysControlsWithoutChangingFileNames() throws {
+        let name = "bill\u{202E}txt.exe\n\u{2066}"
+        #expect(name.safeDisplay == "bill\\u{202E}txt.exe\\u{000A}\\u{2066}")
+        #expect(name.safeDisplay != name.safeDisplay.safeDisplay)
+        #expect("Résumé 東京".safeDisplay == "Résumé 東京")
+        try withFolder { root in
+            let file = root.appendingPathComponent(name)
+            try Data().write(to: file)
+            let scan = try DiskScanner().scan(root)
+            let node = try #require(scan.root.descendant(at: file))
+            #expect(try node.validatedActionURL(in: scan.root) == file)
+        }
+    }
+
+    private func withMoveFixture(_ body: (DiskNode, DiskNode, URL) throws -> Void) throws {
+        try withFolder { root in
+            let folder = root.appendingPathComponent("Parent", isDirectory: true)
+            let trash = root.appendingPathComponent("Trash", isDirectory: true)
+            for dir in [folder, trash] {
+                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false,
+                                                        attributes: [.posixPermissions: 0o700])
+            }
+            let file = folder.appendingPathComponent("Sample.txt")
+            try Data([1]).write(to: file)
+            let scan = try DiskScanner().scan(root)
+            try body(scan.root, #require(scan.root.descendant(at: file)), trash)
+        }
+    }
+
+    @Test func parentSwapCannotRedirectMove() throws {
+        try withMoveFixture { root, node, trash throws in
+            let parent = node.url.deletingLastPathComponent()
+            let outside = root.url.appendingPathComponent("Other", isDirectory: true)
+            try FileManager.default.createDirectory(at: outside, withIntermediateDirectories: false)
+            let other = outside.appendingPathComponent(node.name)
+            try Data([2]).write(to: other)
+            try node.moveToTrash(in: root, destination: trash, beforeRename: {
+                try FileManager.default.moveItem(at: parent, to: root.url.appendingPathComponent("Old"))
+                try FileManager.default.createSymbolicLink(at: parent, withDestinationURL: outside)
+            })
+            #expect(try Data(contentsOf: other) == Data([2]))
+            #expect(try Data(contentsOf: trash.appendingPathComponent(node.name)) == Data([1]))
+        }
+    }
+
+    @Test func leafSwapIsDetectedAndRolledBack() throws {
+        try withMoveFixture { root, node, trash throws in
+            let saved = root.url.appendingPathComponent("Saved")
+            #expect(throws: CocoaError.self) {
+                try node.moveToTrash(in: root, destination: trash, beforeRename: {
+                    try FileManager.default.moveItem(at: node.url, to: saved)
+                    try Data([2]).write(to: node.url)
+                })
+            }
+            #expect(try Data(contentsOf: saved) == Data([1]))
+            #expect(try Data(contentsOf: node.url) == Data([2]))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).isEmpty)
+        }
+    }
+
+    @Test func trashCollisionPreservesBothItems() throws {
+        try withMoveFixture { root, node, trash throws in
+            let existing = trash.appendingPathComponent(node.name)
+            try Data([2]).write(to: existing)
+            try node.moveToTrash(in: root, destination: trash)
+            #expect(try Data(contentsOf: existing) == Data([2]))
+            let items = try FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil)
+            #expect(items.count == 2)
+            #expect(try Data(contentsOf: #require(items.first { $0.standardizedFileURL.path != existing.standardizedFileURL.path })) == Data([1]))
+        }
+    }
+
+    @Test func movesSymbolicLinkWithoutMovingItsTarget() throws {
+        try withMoveFixture { root, node, trash throws in
+            let link = root.url.appendingPathComponent("Link")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: node.url)
+            let updated = try DiskScanner().scan(root.url).root
+            let selected = try #require(updated.descendant(at: link))
+            try selected.moveToTrash(in: updated, destination: trash)
+            let moved = trash.appendingPathComponent("Link")
+            #expect(try FileManager.default.destinationOfSymbolicLink(atPath: moved.path) == node.url.path)
+            #expect(try Data(contentsOf: node.url) == Data([1]))
+        }
+    }
+
+    @Test func movesFolderAndContentsTogether() throws {
+        try withMoveFixture { root, node, trash throws in
+            let parent = try #require(root.descendant(at: node.url.deletingLastPathComponent()))
+            try parent.moveToTrash(in: root, destination: trash)
+            let moved = trash.appendingPathComponent("Parent/Sample.txt")
+            #expect(try Data(contentsOf: moved) == Data([1]))
+        }
+    }
+
+    @Test func rejectsRedirectedOrSharedTrash() throws {
+        try withMoveFixture { root, node, trash throws in
+            let link = root.url.appendingPathComponent("Link")
+            try FileManager.default.createSymbolicLink(at: link, withDestinationURL: trash)
+            #expect(throws: CocoaError.self) { try node.moveToTrash(in: root, destination: link) }
+            try #require(chmod(trash.path, 0o777) == 0)
+            #expect(throws: CocoaError.self) { try node.moveToTrash(in: root, destination: trash) }
+            #expect(try Data(contentsOf: node.url) == Data([1]))
+        }
+    }
+
     @Test func rejectsReplacedAncestorEvenWhenTargetInodeIsUnchanged() throws {
         try withFolder { root in
             let folder = root.appendingPathComponent("Parent", isDirectory: true)
@@ -16,7 +179,7 @@ import Testing
             try FileManager.default.moveItem(at: folder, to: moved)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
             try FileManager.default.moveItem(at: moved.appendingPathComponent("Keep.txt"), to: file)
-            #expect(throws: CocoaError.self) { try node.validatedTrashURL(in: scan.root) }
+            #expect(throws: CocoaError.self) { try node.validatedActionURL(in: scan.root) }
             #expect(FileManager.default.fileExists(atPath: file.path))
         }
     }
@@ -112,18 +275,18 @@ import Testing
             try Data([1]).write(to: file)
             let scan = try DiskScanner().scan(root)
             let node = try #require(scan.root.descendant(at: file))
-            #expect(try node.validatedTrashURL(in: scan.root) == file)
+            #expect(try node.validatedActionURL(in: scan.root) == file)
             #expect(scan.root.descendant(at: root) == nil)
             #expect(scan.root.descendant(at: root.appendingPathComponent("Unknown")) == nil)
             try FileManager.default.moveItem(at: file, to: folder.appendingPathComponent("Original.txt"))
             try Data([2]).write(to: file)
-            #expect(throws: CocoaError.self) { try node.validatedTrashURL(in: scan.root) }
+            #expect(throws: CocoaError.self) { try node.validatedActionURL(in: scan.root) }
             let rescanned = try DiskScanner().scan(root)
             let replacement = try #require(rescanned.root.descendant(at: file))
             let movedFolder = root.appendingPathComponent("Moved", isDirectory: true)
             try FileManager.default.moveItem(at: folder, to: movedFolder)
             try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: movedFolder)
-            #expect(throws: CocoaError.self) { try replacement.validatedTrashURL(in: rescanned.root) }
+            #expect(throws: CocoaError.self) { try replacement.validatedActionURL(in: rescanned.root) }
         }
     }
 

@@ -23,6 +23,8 @@ public struct DiskNode: Identifiable, Sendable {
     fileprivate let creationNanoseconds: Int
     fileprivate let modificationSeconds: Int
     fileprivate let modificationNanoseconds: Int
+    fileprivate let changeSeconds: Int
+    fileprivate let changeNanoseconds: Int
     fileprivate let originalSize: Int64
 
     public var id: URL { url }
@@ -42,34 +44,109 @@ public struct DiskNode: Identifiable, Sendable {
         return node.url.path.utf8.elementsEqual(url.path.utf8) ? node : nil
     }
 
-    /// Reject stale selections and paths redirected through a replaced parent.
-    public func validatedTrashURL(in root: DiskNode) throws -> URL {
-        try validatedActionURL(in: root)
+    private var stale: CocoaError {
+        CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey:
+            "This path changed since the scan. Rescan before using this item."])
+    }
+
+    private func matches(_ metadata: stat, afterRename: Bool = false) -> Bool {
+        guard FileIdentity(device: metadata.st_dev, inode: metadata.st_ino) == identity,
+              metadata.st_birthtimespec.tv_sec == creationSeconds,
+              metadata.st_birthtimespec.tv_nsec == creationNanoseconds,
+              (metadata.st_mode & S_IFMT == S_IFDIR) == isDirectory else { return false }
+        // Sibling moves change ancestor timestamps. A rename also changes the target's ctime.
+        return isDirectory || (metadata.st_size == originalSize &&
+            metadata.st_mtimespec.tv_sec == modificationSeconds &&
+            metadata.st_mtimespec.tv_nsec == modificationNanoseconds &&
+            (afterRename || (metadata.st_ctimespec.tv_sec == changeSeconds &&
+                             metadata.st_ctimespec.tv_nsec == changeNanoseconds)))
+    }
+
+    private func pinnedParent(in root: DiskNode) throws -> ActionDirectory {
+        guard isLocalFileURL(url), isLocalFileURL(root.url),
+              let ancestry = root.path(to: self) else { throw CocoaError(.fileWriteNoPermission) }
+        var parent = try ActionDirectory(root.url.path)
+        guard root.matches(parent.metadata) else { throw stale }
+        for folder in ancestry.dropLast() {
+            parent = try ActionDirectory(folder.name, relativeTo: parent)
+            guard folder.matches(parent.metadata) else { throw stale }
+        }
+        return parent
     }
 
     public func validatedActionURL(in root: DiskNode) throws -> URL {
-        let target = url.standardizedFileURL
-        let rootURL = root.url.standardizedFileURL
-        guard isLocalFileURL(url), isLocalFileURL(rootURL), target.path == url.path,
-              root.path(to: self) != nil,
-              rootURL.resolvingSymlinksInPath().path == rootURL.path,
-              target.deletingLastPathComponent().resolvingSymlinksInPath().path == target.deletingLastPathComponent().path else {
+        let parent = try pinnedParent(in: root)
+        guard matches(try parent.item(name)) else { throw stale }
+        return url
+    }
+
+    public func moveToTrash(in root: DiskNode) throws {
+        let trash = try FileManager.default.url(for: .trashDirectory, in: .userDomainMask,
+            appropriateFor: url.deletingLastPathComponent(), create: false)
+        try moveToTrash(in: root, destination: trash)
+    }
+
+    // Verify in a private staging directory before publishing an entry in Trash.
+    func moveToTrash(in root: DiskNode, destination: URL,
+                     beforeRename: () throws -> Void = {},
+                     afterStaging: () throws -> Void = {}) throws {
+        let parent = try pinnedParent(in: root)
+        let trash = try ActionDirectory(destination.path)
+        defer { withExtendedLifetime((parent, trash)) {} }
+        guard trash.metadata.st_uid == geteuid(), trash.metadata.st_mode & 0o077 == 0,
+              trash.metadata.st_dev == identity.device,
+              parent.metadata.st_dev == identity.device,
+              parent.metadata.st_ino != trash.metadata.st_ino,
+              !url.path.hasPrefix(destination.path + "/") else {
             throw CocoaError(.fileWriteNoPermission)
         }
-        guard let ancestry = root.path(to: self) else { throw CocoaError(.fileWriteNoPermission) }
-        for node in [root] + ancestry {
-            let current = try readMetadata(node.url)
-            guard FileIdentity(device: current.st_dev, inode: current.st_ino) == node.identity,
-                  current.st_birthtimespec.tv_sec == node.creationSeconds,
-                  current.st_birthtimespec.tv_nsec == node.creationNanoseconds,
-                  (current.st_mode & S_IFMT == S_IFDIR) == node.isDirectory,
-                  node.isDirectory || (current.st_size == node.originalSize &&
-                    current.st_mtimespec.tv_sec == node.modificationSeconds &&
-                    current.st_mtimespec.tv_nsec == node.modificationNanoseconds) else {
-                throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "This path changed since the scan. Rescan before using this item."])
-            }
+        let stagingName = ".DiskAtlas-Recovery-" + UUID().uuidString
+        guard mkdirat(trash.fd, stagingName, 0o700) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
-        return target
+        defer { _ = unlinkat(trash.fd, stagingName, AT_REMOVEDIR) }
+        let staging = try ActionDirectory(stagingName, relativeTo: trash)
+        defer { withExtendedLifetime(staging) {} }
+        guard staging.metadata.st_uid == geteuid(), staging.metadata.st_mode & 0o077 == 0 else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        let recoveryURL = destination.appendingPathComponent(stagingName).appendingPathComponent(name)
+        let source = try parent.item(name)
+        guard matches(source), source.st_ctimespec.tv_sec == changeSeconds,
+              source.st_ctimespec.tv_nsec == changeNanoseconds else { throw stale }
+        try beforeRename()
+        guard renameatx_np(parent.fd, name, staging.fd, name, UInt32(RENAME_EXCL)) == 0 else {
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        }
+
+        func restore(_ error: Error) throws -> Never {
+            if renameatx_np(staging.fd, name, parent.fd, name, UInt32(RENAME_EXCL)) != 0 {
+                throw CocoaError(.fileWriteUnknown, userInfo: [
+                    NSLocalizedDescriptionKey: "The move could not be completed or restored. The item is retained at “\(recoveryURL.path.safeDisplay)”. Use Finder’s Go to Folder to recover it, then rescan.",
+                    NSURLErrorKey: recoveryURL])
+            }
+            throw error
+        }
+
+        do { try afterStaging() } catch { try restore(error) }
+        guard let moved = try? staging.item(name), matches(moved, afterRename: true) else {
+            try restore(stale)
+        }
+        var target = name
+        for attempt in 0..<3 {
+            if renameatx_np(staging.fd, name, trash.fd, target, UInt32(RENAME_EXCL)) == 0 {
+                return
+            }
+            let error = errno
+            guard error == EEXIST, attempt < 2 else {
+                try restore(NSError(domain: NSPOSIXErrorDomain, code: Int(error)))
+            }
+            let suffix = url.pathExtension
+            let token = UUID().uuidString
+            let stem = url.deletingPathExtension().lastPathComponent
+            target = (stem.utf8.count <= 140 ? stem : "Disk Atlas") + " " + token
+            if !suffix.isEmpty && suffix.utf8.count < 64 { target += "." + suffix }
+        }
     }
 
     /// The child nodes leading to a descendant, including the descendant itself.
@@ -161,6 +238,7 @@ private extension DiskNode {
                         fileCount: files, directoryCount: directories, children: remaining, identity: identity,
                         creationSeconds: creationSeconds, creationNanoseconds: creationNanoseconds,
                         modificationSeconds: modificationSeconds, modificationNanoseconds: modificationNanoseconds,
+                        changeSeconds: changeSeconds, changeNanoseconds: changeNanoseconds,
                         originalSize: originalSize)
     }
 }
@@ -227,13 +305,52 @@ private func readMetadata(_ url: URL) throws -> stat {
     return metadata
 }
 
+// Foundation can preserve /var in resolved URLs. Expand macOS system aliases
+// explicitly so the kernel can still reject symlinks anywhere in the path.
+private func directoryPath(_ path: String) -> String {
+    for alias in ["/var", "/tmp", "/etc"] where path == alias || path.hasPrefix(alias + "/") {
+        return "/private" + path
+    }
+    return path
+}
+
+private final class ActionDirectory {
+    let fd: Int32
+    let metadata: stat
+
+    init(_ path: String, relativeTo parent: ActionDirectory? = nil) throws {
+        let descriptor = withExtendedLifetime(parent) {
+            Darwin.openat(parent?.fd ?? AT_FDCWD, parent == nil ? directoryPath(path) : path,
+                          O_SEARCH | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
+        }
+        guard descriptor >= 0 else { throw CocoaError(.fileReadNoPermission) }
+        var info = stat()
+        guard fstat(descriptor, &info) == 0 else {
+            close(descriptor)
+            throw CocoaError(.fileReadUnknown)
+        }
+        fd = descriptor
+        metadata = info
+    }
+
+    deinit { close(fd) }
+
+    func item(_ name: String) throws -> stat {
+        var info = stat()
+        guard fstatat(fd, name, &info, AT_SYMLINK_NOFOLLOW) == 0 else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        return info
+    }
+}
+
 /// Keep traversal anchored to opened directories while other processes rename paths.
 private final class ScanDirectory {
     let descriptor: Int32
 
     init(url: URL, parentDescriptor: Int32, expected: stat) throws {
-        let path = parentDescriptor == AT_FDCWD ? url.path : url.lastPathComponent
-        let fd = Darwin.openat(parentDescriptor, path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        let path = parentDescriptor == AT_FDCWD ? directoryPath(url.path) : url.lastPathComponent
+        let fd = Darwin.openat(parentDescriptor, path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW_ANY | O_CLOEXEC)
         guard fd >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         var actual = stat()
         guard fstat(fd, &actual) == 0, actual.st_dev == expected.st_dev, actual.st_ino == expected.st_ino else {
@@ -278,7 +395,10 @@ private final class ScanDirectory {
             if name == "." || name == ".." { continue }
             guard examined < limit else { incomplete = true; break }
             examined += 1
-            guard let name else { incomplete = true; continue }
+            guard let name, !name.isEmpty, !name.contains("/") else {
+                incomplete = true
+                continue
+            }
             names.append(name)
         }
         return (names, incomplete)
@@ -346,7 +466,9 @@ private struct ScanTraversal {
                         creationSeconds: metadata.st_birthtimespec.tv_sec,
                         creationNanoseconds: metadata.st_birthtimespec.tv_nsec,
                         modificationSeconds: metadata.st_mtimespec.tv_sec,
-                        modificationNanoseconds: metadata.st_mtimespec.tv_nsec, originalSize: metadata.st_size)
+                        modificationNanoseconds: metadata.st_mtimespec.tv_nsec,
+                        changeSeconds: metadata.st_ctimespec.tv_sec,
+                        changeNanoseconds: metadata.st_ctimespec.tv_nsec, originalSize: metadata.st_size)
             }
             children.reserveCapacity(names.count)
             for name in names.sorted() {
@@ -385,7 +507,9 @@ private struct ScanTraversal {
                         creationSeconds: metadata.st_birthtimespec.tv_sec,
                         creationNanoseconds: metadata.st_birthtimespec.tv_nsec,
                         modificationSeconds: metadata.st_mtimespec.tv_sec,
-                        modificationNanoseconds: metadata.st_mtimespec.tv_nsec, originalSize: metadata.st_size)
+                        modificationNanoseconds: metadata.st_mtimespec.tv_nsec,
+                        changeSeconds: metadata.st_ctimespec.tv_sec,
+                        changeNanoseconds: metadata.st_ctimespec.tv_nsec, originalSize: metadata.st_size)
     }
 
     private mutating func recordIssue(_ url: URL, _ message: String) {

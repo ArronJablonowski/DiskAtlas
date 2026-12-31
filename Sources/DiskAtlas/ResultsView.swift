@@ -77,16 +77,16 @@ struct ResultsView: View {
     private var trashTitle: String {
         let urls = pendingTrash ?? []
         if urls.count == 1, let url = urls.first {
-            return "Move “\(url.lastPathComponent)” to Trash?"
+            return "Move “\(url.lastPathComponent.safeDisplay)” to Trash?"
         }
         return "Move \(urls.count.formatted()) files to Trash?"
     }
 
     private func trashDetails(_ urls: [URL]) -> String {
-        if urls.count == 1 { return "You can restore this item from Trash in Finder." }
-        var names = urls.prefix(5).map(\.lastPathComponent)
+        if urls.count == 1 { return "\(urls[0].path.safeDisplay)\n\nFolders include all current contents, including files added since scanning. Drag items out of Trash to restore them." }
+        var names = urls.prefix(5).map { $0.path.safeDisplay }
         if urls.count > 5 { names.append("And \((urls.count - 5).formatted()) more.") }
-        return names.joined(separator: "\n") + "\n\nYou can restore these files from Trash in Finder."
+        return names.joined(separator: "\n") + "\n\nFolders include all current contents, including files added since scanning. Drag items out of Trash to restore them."
     }
 
     @ViewBuilder private var resultsContent: some View {
@@ -104,9 +104,9 @@ struct ResultsView: View {
     private var header: some View {
         HStack(alignment: .center) {
             VStack(alignment: .leading, spacing: 4) {
-                Text(location.title).font(.system(size: 30, weight: .bold))
+                Text(location.title.safeDisplay).font(.system(size: 30, weight: .bold))
                     .accessibilityAddTraits(.isHeader)
-                Text(location.url.path).lineLimit(1).truncationMode(.middle)
+                Text(location.url.path.safeDisplay).lineLimit(1).truncationMode(.middle)
                     .font(.system(size: 12)).foregroundStyle(.secondary)
             }
             Spacer()
@@ -136,11 +136,11 @@ struct ResultsView: View {
                 }
                 .help("Parent Folder")
                 .accessibilityLabel("Parent Folder")
-                crumb(location.title, depth: 0)
+                crumb(location.title.safeDisplay, depth: 0)
                 ForEach(Array(ancestry.enumerated()), id: \.element.id) { index, folder in
                     Image(systemName: "chevron.right").font(.system(size: 8, weight: .semibold))
                         .foregroundStyle(.secondary)
-                    crumb(folder.name, depth: index + 1)
+                    crumb(folder.name.safeDisplay, depth: index + 1)
                 }
             }
         }
@@ -178,9 +178,9 @@ struct ResultsView: View {
                             VStack(alignment: .leading, spacing: 10) {
                                 ForEach(Array(result.issues.enumerated()), id: \.offset) { _, issue in
                                     VStack(alignment: .leading, spacing: 3) {
-                                        Text(issue.url.path).font(.system(size: 11, design: .monospaced))
+                                        Text(issue.url.path.safeDisplay).font(.system(size: 11, design: .monospaced))
                                             .textSelection(.enabled)
-                                        Text(issue.message).font(.system(size: 11)).foregroundStyle(.secondary)
+                                        Text(issue.message.safeDisplay).font(.system(size: 11)).foregroundStyle(.secondary)
                                     }
                                 }
                             }
@@ -301,7 +301,7 @@ struct ResultsView: View {
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityLabel((isExpanded ? "Collapse " : "Expand ") + node.name)
+                .accessibilityLabel((isExpanded ? "Collapse " : "Expand ") + node.name.safeDisplay)
             } else {
                 Color.clear.frame(width: disclosureWidth, height: 1).accessibilityHidden(true)
             }
@@ -313,7 +313,7 @@ struct ResultsView: View {
                     Image(systemName: icon(node))
                         .foregroundStyle(node.isDirectory ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
                         .frame(width: 15)
-                    Text(node.name).lineLimit(1).truncationMode(.middle)
+                    Text(node.name.safeDisplay).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 1)
                     Text(StorageFormat.bytes(node.size(metric)))
                         .monospacedDigit().frame(width: 77, alignment: .trailing)
@@ -331,7 +331,7 @@ struct ResultsView: View {
                 Button {
                     pendingTrash = [node.url]
                 } label: {
-                    Label("Move \(node.name) to Trash", systemImage: "trash")
+                    Label("Move \(node.name.safeDisplay) to Trash", systemImage: "trash")
                         .labelStyle(.iconOnly)
                         .foregroundStyle(.secondary)
                         .frame(width: trashColumnWidth, height: rowHeight)
@@ -352,11 +352,15 @@ struct ResultsView: View {
         }
         .contextMenu {
             if node.isDirectory { Button("Show in Chart") { activate(node) } }
-            Button(node.isDirectory ? "Open in Finder" : "Open") { model.open(node) }
             Button("Reveal in Finder") { model.reveal(node) }
-            Button("Copy Path") {
+            Button(node.url.path.containsHiddenControls ? "Copy Path (Shell-Quoted)" : "Copy Path") {
                 NSPasteboard.general.clearContents()
-                NSPasteboard.general.setString(node.url.path, forType: .string)
+                let path = node.url.path
+                NSPasteboard.general.setString(path.containsHiddenControls ? path.shellQuotedPath : path, forType: .string)
+            }
+            Button("Copy Shell-Quoted Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(node.url.path.shellQuotedPath, forType: .string)
             }
             Divider()
             Button("Move to Trash…", role: .destructive) { pendingTrash = [node.url] }
@@ -368,7 +372,7 @@ struct ResultsView: View {
         let sorted = current.children.sorted(by: largestFirst)
         return VStack(spacing: 0) {
             HStack {
-                Text(ancestry.isEmpty ? "Disk Usage" : current.name)
+                Text(ancestry.isEmpty ? "Disk Usage" : current.name.safeDisplay)
                     .font(.system(size: 13, weight: .semibold)).lineLimit(1)
                     .accessibilityAddTraits(.isHeader)
                 Spacer(minLength: 5)
@@ -386,7 +390,7 @@ struct ResultsView: View {
             if let selected {
                 HStack(spacing: 7) {
                     Image(systemName: icon(selected)).foregroundStyle(.tint)
-                    Text(selected.name).lineLimit(1).truncationMode(.middle)
+                    Text(selected.name.safeDisplay).lineLimit(1).truncationMode(.middle)
                     Spacer(minLength: 0)
                     Button(selected.isDirectory ? "Drill Down" : "Reveal") {
                         if selected.isDirectory { activate(selected) } else { model.reveal(selected) }
@@ -484,7 +488,7 @@ struct ResultsView: View {
     }
 
     private func activate(_ node: DiskNode) {
-        guard node.isDirectory else { model.open(node); return }
+        guard node.isDirectory else { model.reveal(node); return }
         guard let path = current.path(to: node) else { return }
         ancestry.append(contentsOf: path)
         resetNavigation()

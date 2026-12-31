@@ -6,6 +6,19 @@ Disk Atlas is a native macOS disk usage analyzer inspired by [GNOME Disk Usage A
 
 **Supports Apple Silicon and Intel Macs running macOS 14 or later.**
 
+<!-- app-checksums-start -->
+**SHA-256 checksums for the rebuilt app ZIPs**
+
+These identify the local, unreleased hardening builds in `dist/`. The GitHub latest-release button still delivers v1.0.3 until a new release is published.
+
+| macOS app ZIP | SHA-256 |
+| --- | --- |
+| [DiskAtlas-macOS-universal.zip](dist/DiskAtlas-macOS-universal.zip) | `77f6177116216eccaa2f33495c6795e6653e285e9d05d1fdadb05d4e78302501` |
+| [DiskAtlas-macOS-arm64.zip](dist/DiskAtlas-macOS-arm64.zip) | `84c6bf105d5ac6fff116fbbb9bba8d1d49c33c601c81e289c458e2975eeac239` |
+
+Verify from the repository folder with `shasum -a 256 -c dist/SHA256SUMS`.
+<!-- app-checksums-end -->
+
 The Universal build has been tested on both Apple Silicon and Intel Macs, covering folder scanning, Rings and Treemap charts, File Types and Largest Files lists, and Trash controls. Testing includes Trash icon settings, selection shortcuts, and single-file and batch Trash confirmation dialogs, using temporary files for deletion tests.
 
 ![Disk Atlas in its default theme on macOS in dark mode, showing a sample folder tree and rings chart](docs/images/default-theme.png)
@@ -53,7 +66,7 @@ ditto -c -k --sequesterRsrc --keepParent 'dist/Disk Atlas.app' dist/DiskAtlas-ma
 - **Explore the results.** Sort or filter the tree, expand folders in place, or double-click a folder to focus on it. Choose **Rings** or **Treemap**. Hover for names and sizes, or click a folder in the chart to drill down. Use the breadcrumbs or up arrow to go back.
 - **Analyze files.** **File Types** groups regular files by extension and shows their counts and total sizes. Select a type to see its files in **Largest Files**, or browse all files from largest to smallest or in reverse. Both views cover the current folder and all its subfolders.
 - **Compare size metrics.** **On Disk** reads the allocated blocks reported by the filesystem. **File Size** adds up logical byte counts. Sparse files, compression, and shared storage can make these figures differ.
-- **Manage items in Finder.** Right-click an item to open it, reveal it, copy its path, or move it to Trash. In **Largest Files**, Command-click to toggle individual files or Shift-click to select a range, then press **⌘Delete** or choose **Move Selected to Trash…**. After you confirm, successfully trashed items disappear from the results. Click **Rescan** to pick up other changes on disk.
+- **Manage items in Finder.** Double-click a file to reveal it in Finder. Open it from Finder if you trust it. Right-click an item to reveal it, copy its path, or move it to Trash. Choose **Copy Shell-Quoted Path** when pasting a path into a POSIX-compatible shell. Paths containing hidden control characters are automatically shell-quoted by **Copy Path**. In **Largest Files**, Command-click to toggle individual files or Shift-click to select a range, then press **⌘Delete** or choose **Move Selected to Trash…**. After you confirm, successfully trashed items disappear from the results. Click **Rescan** to pick up other changes on disk. To restore an item, drag it from Trash to the desired folder. Finder’s **Put Back** may be unavailable. If a volume lacks a private Trash folder or cannot perform a safe move, use Finder.
 - **Show or hide Trash icons.** Open **Disk Atlas → Settings** (⌘,) to change row icon visibility for **Folder Tree** and **Largest Files** independently. Trash icons start hidden in **Folder Tree** and visible in **Largest Files**.
 
 Startup scans on modern macOS target the writable Data volume. Each scan stays on one filesystem, includes hidden entries subject to permissions, skips symlink targets, and counts hard-linked storage once. Protected paths can produce partial results with details in the scan view. Per-file block counts do not reconcile with volume capacity when APFS snapshots, clone extents, or other shared storage are involved.

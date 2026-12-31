@@ -133,7 +133,7 @@ private struct ChartCell {
     let depth: Int
     var labelBounds: CGRect?
 
-    var title: String { node?.name ?? "Other items" }
+    var title: String { node?.name.safeDisplay ?? "Other items" }
 }
 
 private struct ChartLayout {

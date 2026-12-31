@@ -269,20 +269,6 @@ final class AppModel: NSObject, ObservableObject {
         }
     }
 
-    func open(_ node: DiskNode) {
-        do {
-            let url = try validatedActionURL(node.url)
-            if node.isDirectory || node.kind == .symbolicLink || node.kind == .other ||
-                FileManager.default.isExecutableFile(atPath: url.path) {
-                NSWorkspace.shared.activateFileViewerSelecting([url])
-            } else if !NSWorkspace.shared.open(url) {
-                message = "Finder couldn’t open “\(node.name)”."
-            }
-        } catch {
-            message = error.localizedDescription
-        }
-    }
-
     func wasTrashed(_ url: URL) -> Bool {
         let path = url.path
         return trashedPaths.contains { path == $0 || path.hasPrefix($0 + "/") }
@@ -316,13 +302,12 @@ final class AppModel: NSObject, ObservableObject {
             for url in targets {
                 do {
                     guard let node = result.root.descendant(at: url) else { throw CocoaError(.fileWriteNoPermission) }
-                    let validated = try node.validatedTrashURL(in: result.root)
-                    try FileManager.default.trashItem(at: validated, resultingItemURL: nil)
+                    try node.moveToTrash(in: result.root)
                     moved.insert(url)
                 } catch {
                     failures.append(targets.count == 1
                                     ? error.localizedDescription
-                                    : "\(url.lastPathComponent) — \(error.localizedDescription)")
+                                    : "\(url.lastPathComponent.safeDisplay) — \(error.localizedDescription)")
                 }
             }
             let updated = moved.isEmpty ? nil : result.removingItems(at: moved)
