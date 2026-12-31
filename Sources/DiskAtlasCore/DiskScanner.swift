@@ -19,6 +19,11 @@ public struct DiskNode: Identifiable, Sendable {
     public let directoryCount: Int
     public let children: [DiskNode]
     fileprivate let identity: FileIdentity
+    fileprivate let creationSeconds: Int
+    fileprivate let creationNanoseconds: Int
+    fileprivate let modificationSeconds: Int
+    fileprivate let modificationNanoseconds: Int
+    fileprivate let originalSize: Int64
 
     public var id: URL { url }
     public var name: String { url.lastPathComponent.isEmpty ? url.path : url.lastPathComponent }
@@ -27,31 +32,42 @@ public struct DiskNode: Identifiable, Sendable {
     public func descendant(at url: URL) -> DiskNode? {
         let prefix = self.url.pathComponents
         let components = url.pathComponents
-        guard url.isFileURL, url.standardizedFileURL.path == url.path,
+        guard isLocalFileURL(url), url.standardizedFileURL.path == url.path,
               components.count > prefix.count, components.starts(with: prefix) else { return nil }
         var node = self
         for name in components.dropFirst(prefix.count) {
-            guard let child = node.children.first(where: { $0.name == name }) else { return nil }
+            guard let child = node.children.first(where: { $0.name.utf8.elementsEqual(name.utf8) }) else { return nil }
             node = child
         }
-        return node
+        return node.url.path.utf8.elementsEqual(url.path.utf8) ? node : nil
     }
 
     /// Reject stale selections and paths redirected through a replaced parent.
     public func validatedTrashURL(in root: DiskNode) throws -> URL {
+        try validatedActionURL(in: root)
+    }
+
+    public func validatedActionURL(in root: DiskNode) throws -> URL {
         let target = url.standardizedFileURL
         let rootURL = root.url.standardizedFileURL
-        guard url.isFileURL, rootURL.isFileURL, target.path == url.path,
+        guard isLocalFileURL(url), isLocalFileURL(rootURL), target.path == url.path,
               root.path(to: self) != nil,
               rootURL.resolvingSymlinksInPath().path == rootURL.path,
               target.deletingLastPathComponent().resolvingSymlinksInPath().path == target.deletingLastPathComponent().path else {
             throw CocoaError(.fileWriteNoPermission)
         }
-        let currentRoot = try readMetadata(rootURL)
-        let current = try readMetadata(target)
-        guard FileIdentity(device: currentRoot.st_dev, inode: currentRoot.st_ino) == root.identity,
-              FileIdentity(device: current.st_dev, inode: current.st_ino) == identity else {
-            throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "This item changed since the scan. Rescan before moving it to Trash."])
+        guard let ancestry = root.path(to: self) else { throw CocoaError(.fileWriteNoPermission) }
+        for node in [root] + ancestry {
+            let current = try readMetadata(node.url)
+            guard FileIdentity(device: current.st_dev, inode: current.st_ino) == node.identity,
+                  current.st_birthtimespec.tv_sec == node.creationSeconds,
+                  current.st_birthtimespec.tv_nsec == node.creationNanoseconds,
+                  (current.st_mode & S_IFMT == S_IFDIR) == node.isDirectory,
+                  node.isDirectory || (current.st_size == node.originalSize &&
+                    current.st_mtimespec.tv_sec == node.modificationSeconds &&
+                    current.st_mtimespec.tv_nsec == node.modificationNanoseconds) else {
+                throw CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey: "This path changed since the scan. Rescan before using this item."])
+            }
         }
         return target
     }
@@ -64,11 +80,11 @@ public struct DiskNode: Identifiable, Sendable {
         var path: [DiskNode] = []
         var folder = self
         for component in target.dropFirst(prefix.count) {
-            guard let child = folder.children.first(where: { $0.name == component }) else { return nil }
+            guard let child = folder.children.first(where: { $0.name.utf8.elementsEqual(component.utf8) }) else { return nil }
             path.append(child)
             folder = child
         }
-        return folder.id == descendant.id ? path : nil
+        return folder.url.path.utf8.elementsEqual(descendant.url.path.utf8) ? path : nil
     }
 
     public func size(_ metric: SizeMetric) -> Int64 {
@@ -142,24 +158,33 @@ private extension DiskNode {
             }
         }
         return DiskNode(url: url, kind: kind, allocated: allocated, logical: logical,
-                        fileCount: files, directoryCount: directories, children: remaining, identity: identity)
+                        fileCount: files, directoryCount: directories, children: remaining, identity: identity,
+                        creationSeconds: creationSeconds, creationNanoseconds: creationNanoseconds,
+                        modificationSeconds: modificationSeconds, modificationNanoseconds: modificationNanoseconds,
+                        originalSize: originalSize)
     }
 }
 
 public struct DiskScanner: Sendable {
-    public init() {}
+    public let maximumItems: Int
+    public let maximumDirectoryEntries: Int
+
+    public init(maximumItems: Int = 5_000_000, maximumDirectoryEntries: Int = 100_000) {
+        self.maximumItems = max(1, maximumItems)
+        self.maximumDirectoryEntries = max(1, maximumDirectoryEntries)
+    }
 
     public func scan(
         _ url: URL,
         progress: @escaping @Sendable (ScanProgress) -> Void = { _ in }
     ) throws -> ScanResult {
-        guard url.isFileURL else { throw CocoaError(.fileReadUnsupportedScheme) }
+        guard isLocalFileURL(url) else { throw CocoaError(.fileReadUnsupportedScheme) }
         let root = url.standardizedFileURL.resolvingSymlinksInPath()
         let metadata = try readMetadata(root)
         guard metadata.st_mode & S_IFMT == S_IFDIR else {
             throw CocoaError(.fileReadUnknown, userInfo: [NSLocalizedDescriptionKey: "Choose a folder to scan."])
         }
-        var scan = ScanTraversal(device: metadata.st_dev, progress: progress)
+        var scan = ScanTraversal(device: metadata.st_dev, maximumItems: maximumItems, maximumDirectoryEntries: maximumDirectoryEntries, progress: progress)
         let tree = try scan.visit(root, metadata: metadata, isRoot: true)
         try Task.checkCancellation()
         return ScanResult(root: tree, issueCount: scan.issueCount, issues: scan.issues)
@@ -169,6 +194,25 @@ public struct DiskScanner: Sendable {
 fileprivate struct FileIdentity: Hashable, Sendable {
     let device: dev_t
     let inode: ino_t
+}
+
+private func isLocalFileURL(_ url: URL) -> Bool {
+    url.isFileURL && (url.host == nil || url.host == "" || url.host == "localhost")
+        && !url.path.utf8.contains(0)
+}
+
+enum StorageArithmetic {
+    static func adding(_ left: Int64, _ right: Int64) throws -> Int64 {
+        let (sum, overflow) = left.addingReportingOverflow(right)
+        guard left >= 0, right >= 0, !overflow else { throw CocoaError(.fileReadTooLarge) }
+        return sum
+    }
+
+    static func allocatedBytes(blocks: Int64) throws -> Int64 {
+        let blocks = max(0, blocks)
+        guard blocks <= Int64.max / 512 else { throw CocoaError(.fileReadTooLarge) }
+        return blocks * 512
+    }
 }
 
 private func readMetadata(_ url: URL) throws -> stat {
@@ -209,7 +253,7 @@ private final class ScanDirectory {
         return value
     }
 
-    func names() throws -> [String] {
+    func names(limit: Int) throws -> (names: [String], incomplete: Bool) {
         let duplicate = dup(descriptor)
         guard duplicate >= 0 else { throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno)) }
         guard let stream = fdopendir(duplicate) else {
@@ -219,6 +263,8 @@ private final class ScanDirectory {
         }
         defer { closedir(stream) }
         var names: [String] = []
+        var incomplete = false
+        var examined = 0
         while true {
             try Task.checkCancellation()
             errno = 0
@@ -227,16 +273,22 @@ private final class ScanDirectory {
                 break
             }
             let name = withUnsafePointer(to: &entry.pointee.d_name) {
-                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(cString: $0) }
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(validatingCString: $0) }
             }
-            if name != "." && name != ".." { names.append(name) }
+            if name == "." || name == ".." { continue }
+            guard examined < limit else { incomplete = true; break }
+            examined += 1
+            guard let name else { incomplete = true; continue }
+            names.append(name)
         }
-        return names
+        return (names, incomplete)
     }
 }
 
 private struct ScanTraversal {
     let device: dev_t
+    let maximumItems: Int
+    let maximumDirectoryEntries: Int
     let progress: @Sendable (ScanProgress) -> Void
     var hardLinks: Set<FileIdentity> = []
     var issueCount = 0
@@ -263,7 +315,7 @@ private struct ScanTraversal {
         case S_IFLNK: kind = .symbolicLink
         default: kind = .other
         }
-        var allocated = max(0, metadata.st_blocks) * 512
+        var allocated = try StorageArithmetic.allocatedBytes(blocks: metadata.st_blocks)
         var logical = kind == .directory ? 0 : max(0, metadata.st_size)
 
         if kind != .directory && metadata.st_nlink > 1 {
@@ -282,16 +334,27 @@ private struct ScanTraversal {
             let names: [String]
             do {
                 directory = try ScanDirectory(url: url, parentDescriptor: parentDescriptor, expected: metadata)
-                names = try directory.names()
+                let entries = try directory.names(limit: min(maximumDirectoryEntries, max(1, maximumItems - itemCount)))
+                names = entries.names
+                if entries.incomplete { recordIssue(url, "Some entries were skipped because of scan limits or invalid filename encoding.") }
             } catch {
                 if isRoot { throw error }
                 recordIssue(url, error.localizedDescription)
                 return DiskNode(url: url, kind: kind, allocated: allocated, logical: logical,
-                                fileCount: files, directoryCount: directories, children: children, identity: FileIdentity(device: metadata.st_dev, inode: metadata.st_ino))
+                                fileCount: files, directoryCount: directories, children: children,
+                        identity: FileIdentity(device: metadata.st_dev, inode: metadata.st_ino),
+                        creationSeconds: metadata.st_birthtimespec.tv_sec,
+                        creationNanoseconds: metadata.st_birthtimespec.tv_nsec,
+                        modificationSeconds: metadata.st_mtimespec.tv_sec,
+                        modificationNanoseconds: metadata.st_mtimespec.tv_nsec, originalSize: metadata.st_size)
             }
             children.reserveCapacity(names.count)
             for name in names.sorted() {
                 try Task.checkCancellation()
+                guard itemCount < maximumItems else {
+                    recordIssue(url, "The scan item limit was reached. Results are incomplete.")
+                    break
+                }
                 var childURL = url.appendingPathComponent(name, isDirectory: false)
                 let childMetadata: stat
                 do {
@@ -310,14 +373,19 @@ private struct ScanTraversal {
                 }
                 let child = try visit(childURL, metadata: childMetadata, parentDescriptor: directory.descriptor)
                 children.append(child)
-                allocated += child.allocated
-                logical += child.logical
+                allocated = try StorageArithmetic.adding(allocated, child.allocated)
+                logical = try StorageArithmetic.adding(logical, child.logical)
                 files += child.fileCount
                 directories += child.directoryCount
             }
         }
         return DiskNode(url: url, kind: kind, allocated: allocated, logical: logical,
-                        fileCount: files, directoryCount: directories, children: children, identity: FileIdentity(device: metadata.st_dev, inode: metadata.st_ino))
+                        fileCount: files, directoryCount: directories, children: children,
+                        identity: FileIdentity(device: metadata.st_dev, inode: metadata.st_ino),
+                        creationSeconds: metadata.st_birthtimespec.tv_sec,
+                        creationNanoseconds: metadata.st_birthtimespec.tv_nsec,
+                        modificationSeconds: metadata.st_mtimespec.tv_sec,
+                        modificationNanoseconds: metadata.st_mtimespec.tv_nsec, originalSize: metadata.st_size)
     }
 
     private mutating func recordIssue(_ url: URL, _ message: String) {

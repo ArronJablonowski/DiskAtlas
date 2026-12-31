@@ -46,5 +46,18 @@ iconutil -c icns "$staging/DiskAtlas.iconset" -o "$app/Contents/Resources/DiskAt
 codesign --force --options runtime --sign - "$app"
 codesign --verify --strict "$app"
 mkdir -p dist
-ditto "$app" "dist/Disk Atlas.app"
+if [[ -L dist || -L "dist/Disk Atlas.app" ]]; then
+    echo "Refusing to install build output through a symbolic link." >&2
+    exit 1
+fi
+if [[ -e "dist/Disk Atlas.app" ]]; then
+    mv "dist/Disk Atlas.app" "$staging/Previous Disk Atlas.app"
+fi
+if ! mv "$app" "dist/Disk Atlas.app"; then
+    if [[ -e "$staging/Previous Disk Atlas.app" ]]; then
+        mv "$staging/Previous Disk Atlas.app" "dist/Disk Atlas.app"
+    fi
+    exit 1
+fi
+codesign --verify --strict "dist/Disk Atlas.app"
 echo "$PWD/dist/Disk Atlas.app"

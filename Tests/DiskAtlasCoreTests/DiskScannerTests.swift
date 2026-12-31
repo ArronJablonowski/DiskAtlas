@@ -1,9 +1,109 @@
 import Darwin
-import DiskAtlasCore
+@testable import DiskAtlasCore
 import Foundation
 import Testing
 
 @Suite struct DiskScannerTests {
+    @Test func rejectsReplacedAncestorEvenWhenTargetInodeIsUnchanged() throws {
+        try withFolder { root in
+            let folder = root.appendingPathComponent("Parent", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            let file = folder.appendingPathComponent("Keep.txt")
+            try Data([1]).write(to: file)
+            let scan = try DiskScanner().scan(root)
+            let node = try #require(scan.root.descendant(at: file))
+            let moved = root.appendingPathComponent("Old", isDirectory: true)
+            try FileManager.default.moveItem(at: folder, to: moved)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+            try FileManager.default.moveItem(at: moved.appendingPathComponent("Keep.txt"), to: file)
+            #expect(throws: CocoaError.self) { try node.validatedTrashURL(in: scan.root) }
+            #expect(FileManager.default.fileExists(atPath: file.path))
+        }
+    }
+
+    @Test func boundsDirectoryEntriesAndTotalItems() throws {
+        try withFolder { root in
+            for index in 0..<10 {
+                try Data([1]).write(to: root.appendingPathComponent("item-\(index)"))
+            }
+            let entries = try DiskScanner(maximumDirectoryEntries: 3).scan(root)
+            #expect(entries.root.fileCount == 3)
+            #expect(entries.issueCount > 0)
+            let total = try DiskScanner(maximumItems: 5).scan(root)
+            #expect(total.root.fileCount == 4)
+            #expect(total.issueCount > 0)
+        }
+    }
+
+    @Test func skipsInvalidFilenameBytesWithoutAliasingValidFiles() throws {
+        try withFolder { root in
+            let valid = root.appendingPathComponent("\u{FFFD}")
+            try Data([7]).write(to: valid)
+            let bytes: [CChar] = Array(root.path.utf8CString.dropLast()) + [47, -1, 0]
+            let fd = bytes.withUnsafeBufferPointer { Darwin.open($0.baseAddress!, O_WRONLY | O_CREAT | O_EXCL, 0o600) }
+            if fd < 0 {
+                // APFS rejects invalid UTF-8 itself. Other filesystems can expose it.
+                #expect(errno == EILSEQ || errno == EINVAL)
+                return
+            }
+            close(fd)
+            let scan = try DiskScanner().scan(root)
+            #expect(scan.root.children.count == 1)
+            #expect(scan.root.children.first?.logical == 1)
+            #expect(scan.issueCount == 1)
+        }
+    }
+
+    @Test func rejectsOverflowingStorageValues() throws {
+        #expect(try StorageArithmetic.adding(Int64.max - 1, 1) == Int64.max)
+        #expect(throws: CocoaError.self) { try StorageArithmetic.adding(Int64.max, 1) }
+        #expect(throws: CocoaError.self) { try StorageArithmetic.adding(-1, 1) }
+        #expect(throws: CocoaError.self) { try StorageArithmetic.allocatedBytes(blocks: Int64.max) }
+        #expect(try StorageArithmetic.allocatedBytes(blocks: 8) == 4096)
+    }
+
+    @Test(arguments: ["smb://server/share", "afp://server/share", "nfs://server/share", "https://server/share", "http://server:8080/share"])
+    func acceptsSupportedServerAddresses(_ input: String) {
+        #expect(ServerAddress.parse(input) != nil)
+    }
+
+    @Test(arguments: ["file:///tmp", "smb://", "smb://user:secret@server/share", "smb://user@server/share", "smb://server/share?token=secret", "smb://server/share#fragment", "smb://server/%00share", "smb://server/%0Ashare", "https://server:65536/share", "smb://server/%ZZ"])
+    func rejectsUnsafeServerAddresses(_ input: String) {
+        #expect(ServerAddress.parse(input) == nil)
+    }
+
+    @Test func rejectsRemoteFileAuthoritiesAndEmbeddedNULs() throws {
+        for url in [URL(string: "file://untrusted.example/tmp")!, URL(string: "file:///tmp%00suffix")!] {
+            #expect(throws: (any Error).self) { try DiskScanner().scan(url) }
+        }
+    }
+
+    @Test func rejectsFilesModifiedInPlaceAfterScanning() throws {
+        try withFolder { root in
+            let file = root.appendingPathComponent("Changed.txt")
+            try Data([1]).write(to: file)
+            let scan = try DiskScanner().scan(root)
+            let node = try #require(scan.root.descendant(at: file))
+            try Data([1, 2, 3]).write(to: file)
+            #expect(throws: CocoaError.self) { try node.validatedActionURL(in: scan.root) }
+        }
+    }
+
+    @Test func matchesSelectedNamesByExactFilesystemSpelling() throws {
+        try withFolder { root in
+            try Data([1]).write(to: root.appendingPathComponent("caf\u{E9}.txt"))
+            let scan = try DiskScanner().scan(root)
+            let node = try #require(scan.root.children.first)
+            let composed = node.name.precomposedStringWithCanonicalMapping
+            let decomposed = node.name.decomposedStringWithCanonicalMapping
+            let alternative = node.name.utf8.elementsEqual(composed.utf8) ? decomposed : composed
+            let encoded = try #require(alternative.addingPercentEncoding(withAllowedCharacters: .urlPathAllowed))
+            let alias = try #require(URL(string: root.absoluteString + encoded))
+            #expect(scan.root.descendant(at: node.url) != nil)
+            #expect(scan.root.descendant(at: alias) == nil)
+        }
+    }
+
     @Test func rejectsStaleTrashTargetsAndRedirectedParents() throws {
         try withFolder { root in
             let folder = root.appendingPathComponent("Folder", isDirectory: true)

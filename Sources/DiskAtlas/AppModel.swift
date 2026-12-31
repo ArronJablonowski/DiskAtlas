@@ -110,6 +110,10 @@ final class AppModel: NSObject, ObservableObject {
 
     func connectToServer(_ url: URL) {
         guard !connecting else { return }
+        guard let url = ServerAddress.parse(url.absoluteString) else {
+            message = "Enter a server address without embedded credentials, a query, or a fragment. macOS will ask you to sign in."
+            return
+        }
         connecting = true
         let token = generation
         var request: AsyncRequestID?
@@ -156,6 +160,7 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     func scan(_ target: ScanLocation) {
+        guard !trashing else { return }
         if target.icon == "folder" {
             recent.removeAll { $0.url.path == target.url.path }
             recent.insert(target, at: 0)
@@ -207,6 +212,7 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     func showOverview() {
+        guard !trashing else { return }
         cancel()
         location = nil
         result = nil
@@ -221,7 +227,19 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     func reveal(_ url: URL) {
-        NSWorkspace.shared.activateFileViewerSelecting([url])
+        do {
+            let validated = try validatedActionURL(url)
+            NSWorkspace.shared.activateFileViewerSelecting([validated])
+        } catch {
+            message = error.localizedDescription
+        }
+    }
+
+    private func validatedActionURL(_ url: URL) throws -> URL {
+        guard let root = result?.root, let node = root.descendant(at: url), !wasTrashed(url) else {
+            throw CocoaError(.fileReadNoSuchFile)
+        }
+        return try node.validatedActionURL(in: root)
     }
 
     func openFullDiskAccess() {
@@ -252,8 +270,16 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     func open(_ node: DiskNode) {
-        if !NSWorkspace.shared.open(node.url) {
-            message = "Finder couldn’t open “\(node.name)”."
+        do {
+            let url = try validatedActionURL(node.url)
+            if node.isDirectory || node.kind == .symbolicLink || node.kind == .other ||
+                FileManager.default.isExecutableFile(atPath: url.path) {
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+            } else if !NSWorkspace.shared.open(url) {
+                message = "Finder couldn’t open “\(node.name)”."
+            }
+        } catch {
+            message = error.localizedDescription
         }
     }
 
@@ -269,7 +295,17 @@ final class AppModel: NSObject, ObservableObject {
 
     func trash(_ urls: [URL]) {
         guard let result else { return }
-        let targets = Set(urls).filter(canTrash).sorted { $0.path < $1.path }
+        let selected = Set(urls).filter(canTrash)
+        let selectedPaths = Set(selected.map(\.path))
+        // A selected directory already includes its descendants in the operation.
+        let targets = selected.filter { url in
+            var parent = url.deletingLastPathComponent()
+            while parent.path != "/" {
+                if selectedPaths.contains(parent.path) { return false }
+                parent.deleteLastPathComponent()
+            }
+            return true
+        }.sorted { $0.path < $1.path }
         guard !targets.isEmpty else { return }
 
         trashing = true

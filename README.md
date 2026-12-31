@@ -58,6 +58,8 @@ ditto -c -k --sequesterRsrc --keepParent 'dist/Disk Atlas.app' dist/DiskAtlas-ma
 
 Startup scans on modern macOS target the writable Data volume. Each scan stays on one filesystem, includes hidden entries subject to permissions, skips symlink targets, and counts hard-linked storage once. Protected paths can produce partial results with details in the scan view. Per-file block counts do not reconcile with volume capacity when APFS snapshots, clone extents, or other shared storage are involved.
 
+Scans report incomplete results when they reach the safety limits of 5,000,000 items, 100,000 entries per directory, or 256 path components. Changed files or parent directories require another scan before Finder or Trash actions proceed. Server addresses use the macOS sign-in dialog for credentials. See the [security review](docs/security-review.md) for protections and remaining limits.
+
 ## Scan privacy-protected folders
 
 Open **Disk Access → Open Full Disk Access**. Enable Disk Atlas in System Settings, or use **+** to add this copy of the app. Choose **Restart Disk Atlas** after changing the setting, or use **Quit & Reopen** if macOS offers it. Full Disk Access handles privacy prompts. The scan still uses your account’s filesystem permissions.

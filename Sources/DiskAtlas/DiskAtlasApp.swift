@@ -1,4 +1,5 @@
 import SwiftUI
+import DiskAtlasCore
 
 // Select the property wrapper on SDKs that also expose a State macro.
 typealias ViewState<Value> = SwiftUI.State<Value>
@@ -434,18 +435,13 @@ private struct ServerConnectionView: View {
     @ViewState private var address = ""
 
     private var server: URL? {
-        let input = address.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard let components = URLComponents(string: input),
-              let scheme = components.scheme?.lowercased(),
-              ["smb", "afp", "nfs", "http", "https"].contains(scheme),
-              let host = components.host, !host.isEmpty else { return nil }
-        return components.url
+        ServerAddress.parse(address)
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             Text("Connect to Server").font(.headline)
-            Text("Enter an SMB, AFP, NFS, or WebDAV address. Disk Atlas scans the share after macOS mounts it.")
+            Text("Enter an SMB, AFP, NFS, or WebDAV address. Sign in through the macOS dialog. Disk Atlas scans the mounted share.")
                 .foregroundStyle(.secondary)
             TextField("smb://server/share", text: $address)
                 .textFieldStyle(.roundedBorder)
