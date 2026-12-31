@@ -6,6 +6,8 @@ Disk Atlas is a native macOS disk usage analyzer inspired by [GNOME Disk Usage A
 
 **Supports Apple Silicon and Intel Macs running macOS 14 or later.**
 
+The Universal build has been tested on both Apple Silicon and Intel Macs, covering folder scanning, Rings and Treemap charts, File Types and Largest Files lists, and Trash controls. Testing includes Trash icon settings, selection shortcuts, and single-file and batch Trash confirmation dialogs, using temporary files for deletion tests.
+
 ![Disk Atlas in its default theme on macOS in dark mode, showing a sample folder tree and rings chart](docs/images/default-theme.png)
 
 ## Run it
