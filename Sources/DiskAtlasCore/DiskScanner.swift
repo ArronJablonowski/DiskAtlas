@@ -105,15 +105,20 @@ public struct DiskNode: Identifiable, Sendable {
         guard mkdirat(trash.fd, stagingName, 0o700) == 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
         }
-        defer { _ = unlinkat(trash.fd, stagingName, AT_REMOVEDIR) }
         let staging = try ActionDirectory(stagingName, relativeTo: trash)
-        defer { withExtendedLifetime(staging) {} }
+        defer {
+            // Never remove a replacement directory that now occupies this name.
+            if let current = try? trash.item(stagingName),
+               current.st_dev == staging.metadata.st_dev, current.st_ino == staging.metadata.st_ino {
+                _ = unlinkat(trash.fd, stagingName, AT_REMOVEDIR)
+            }
+            withExtendedLifetime(staging) {}
+        }
         guard staging.metadata.st_uid == geteuid(), staging.metadata.st_mode & 0o077 == 0 else {
             throw CocoaError(.fileWriteNoPermission)
         }
         try staging.clearACL()
         try staging.requirePrivateACL()
-        let recoveryURL = destination.appendingPathComponent(stagingName).appendingPathComponent(name)
         let source = try parent.item(name)
         guard matches(source), source.st_ctimespec.tv_sec == changeSeconds,
               source.st_ctimespec.tv_nsec == changeNanoseconds else { throw stale }
@@ -124,9 +129,16 @@ public struct DiskNode: Identifiable, Sendable {
 
         func restore(_ error: Error) throws -> Never {
             if renameatx_np(staging.fd, name, parent.fd, name, UInt32(RENAME_EXCL)) != 0 {
-                throw CocoaError(.fileWriteUnknown, userInfo: [
-                    NSLocalizedDescriptionKey: "The move could not be completed or restored. The item is retained at “\(recoveryURL.path.safeDisplay)”. Use Finder’s Go to Folder to recover it, then rescan.",
-                    NSURLErrorKey: recoveryURL])
+                var details: [String: Any] = [NSUnderlyingErrorKey: error]
+                if let recovery = staging.verifiedItemURL(name) {
+                    details[NSURLErrorKey] = recovery.url
+                    details[NSLocalizedDescriptionKey] =
+                        "The move could not be completed or restored. The item was located at “\(recovery.url.path.safeDisplay)” (device \(recovery.device), file ID \(recovery.inode)). Use Finder’s Go to Folder to recover it, then rescan."
+                } else {
+                    details[NSLocalizedDescriptionKey] =
+                        "The move could not be completed or restored, and the item’s current location could not be verified. Check Trash and the source folder before trying again."
+                }
+                throw CocoaError(.fileWriteUnknown, userInfo: details)
             }
             throw error
         }
@@ -342,6 +354,30 @@ private final class ActionDirectory {
     }
 
     deinit { close(fd) }
+
+    /// Resolve the directory's current path and reopen it without symlinks.
+    /// Return a location only when both directory and leaf still match the handles.
+    func verifiedItemURL(_ name: String) -> (url: URL, device: dev_t, inode: ino_t)? {
+        guard let expected = try? item(name) else { return nil }
+        var bytes = [CChar](repeating: 0, count: Int(MAXPATHLEN))
+        let status = bytes.withUnsafeMutableBufferPointer {
+            fcntl(fd, F_GETPATH, $0.baseAddress!)
+        }
+        guard status == 0,
+              let path = bytes.withUnsafeBufferPointer({ String(validatingCString: $0.baseAddress!) }),
+              path.hasPrefix("/"),
+              let reopened = try? ActionDirectory(path),
+              reopened.metadata.st_dev == metadata.st_dev,
+              reopened.metadata.st_ino == metadata.st_ino,
+              reopened.metadata.st_birthtimespec.tv_sec == metadata.st_birthtimespec.tv_sec,
+              reopened.metadata.st_birthtimespec.tv_nsec == metadata.st_birthtimespec.tv_nsec,
+              let actual = try? reopened.item(name),
+              actual.st_dev == expected.st_dev, actual.st_ino == expected.st_ino,
+              actual.st_birthtimespec.tv_sec == expected.st_birthtimespec.tv_sec,
+              actual.st_birthtimespec.tv_nsec == expected.st_birthtimespec.tv_nsec else { return nil }
+        return (URL(fileURLWithPath: path, isDirectory: true).appendingPathComponent(name),
+                actual.st_dev, actual.st_ino)
+    }
 
     func requirePrivateACL() throws {
         guard let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED) else {

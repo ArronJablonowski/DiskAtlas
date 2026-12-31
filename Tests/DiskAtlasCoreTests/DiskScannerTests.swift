@@ -4,6 +4,62 @@ import Foundation
 import Testing
 
 @Suite struct DiskScannerTests {
+    @Test(arguments: [false, true])
+    func recoveryUsesRenamedDirectoryLocation(renameTrash: Bool) throws {
+        try withMoveFixture { root, node, trash throws in
+            let renamed = root.url.appendingPathComponent("Renamed")
+            var retained: URL?
+            do {
+                try node.moveToTrash(in: root, destination: trash, afterStaging: {
+                    let stage = try #require(FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil).first)
+                    if renameTrash {
+                        try FileManager.default.moveItem(at: trash, to: renamed)
+                        retained = renamed.appendingPathComponent(stage.lastPathComponent).appendingPathComponent(node.name)
+                    } else {
+                        try FileManager.default.moveItem(at: stage, to: renamed)
+                        retained = renamed.appendingPathComponent(node.name)
+                        // Leave an unrelated directory at the old staging name.
+                        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: false)
+                    }
+                    try Data([9]).write(to: node.url)
+                    throw CocoaError(.fileWriteUnknown)
+                })
+                Issue.record("Expected blocked rollback")
+            } catch {
+                let recovery = try #require((error as NSError).userInfo[NSURLErrorKey] as? URL)
+                let expected = try #require(retained)
+                #expect(recovery.resolvingSymlinksInPath().path == expected.resolvingSymlinksInPath().path)
+                #expect(try Data(contentsOf: recovery) == Data([1]))
+                #expect((error as NSError).userInfo[NSUnderlyingErrorKey] != nil)
+            }
+            #expect(try Data(contentsOf: node.url) == Data([9]))
+            if !renameTrash {
+                #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).count == 1)
+            }
+        }
+    }
+
+    @Test func recoveryDoesNotClaimMissingEntryIsRetained() throws {
+        try withMoveFixture { root, node, trash throws in
+            let saved = root.url.appendingPathComponent("Saved")
+            do {
+                try node.moveToTrash(in: root, destination: trash, afterStaging: {
+                    let stage = try #require(FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil).first)
+                    try FileManager.default.moveItem(at: stage.appendingPathComponent(node.name), to: saved)
+                    try FileManager.default.removeItem(at: stage)
+                    try Data([9]).write(to: node.url)
+                    throw CocoaError(.fileWriteUnknown)
+                })
+                Issue.record("Expected failed recovery")
+            } catch {
+                #expect((error as NSError).userInfo[NSURLErrorKey] == nil)
+                #expect(error.localizedDescription.contains("could not be verified"))
+            }
+            #expect(try Data(contentsOf: saved) == Data([1]))
+            #expect(try Data(contentsOf: node.url) == Data([9]))
+        }
+    }
+
     private func runChmod(_ arguments: [String]) throws {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/bin/chmod")
