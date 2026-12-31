@@ -401,15 +401,15 @@ private struct RankedFilesView: View {
         .contentShape(Rectangle())
         .contextMenu {
             Button("Reveal in Finder") { model.reveal(file.url) }
-            Button(file.url.path.containsHiddenControls ? "Copy Path (Shell-Quoted)" : "Copy Path") {
-                NSPasteboard.general.clearContents()
-                let path = file.url.path
-                NSPasteboard.general.setString(path.containsHiddenControls ? path.shellQuotedPath : path, forType: .string)
-            }
             Button("Copy Shell-Quoted Path") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(file.url.path.shellQuotedPath, forType: .string)
             }
+            Button("Copy Raw Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(file.url.path, forType: .string)
+            }
+
             Divider()
             Button("Move to Trash…", role: .destructive) { requestTrash([file.url]) }
                 .disabled(!canTrash)

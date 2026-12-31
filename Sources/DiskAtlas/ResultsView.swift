@@ -353,15 +353,15 @@ struct ResultsView: View {
         .contextMenu {
             if node.isDirectory { Button("Show in Chart") { activate(node) } }
             Button("Reveal in Finder") { model.reveal(node) }
-            Button(node.url.path.containsHiddenControls ? "Copy Path (Shell-Quoted)" : "Copy Path") {
-                NSPasteboard.general.clearContents()
-                let path = node.url.path
-                NSPasteboard.general.setString(path.containsHiddenControls ? path.shellQuotedPath : path, forType: .string)
-            }
             Button("Copy Shell-Quoted Path") {
                 NSPasteboard.general.clearContents()
                 NSPasteboard.general.setString(node.url.path.shellQuotedPath, forType: .string)
             }
+            Button("Copy Raw Path") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(node.url.path, forType: .string)
+            }
+
             Divider()
             Button("Move to Trash…", role: .destructive) { pendingTrash = [node.url] }
                 .disabled(!model.canTrash(node.url))

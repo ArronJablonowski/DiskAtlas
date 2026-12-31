@@ -4,14 +4,90 @@ import Foundation
 import Testing
 
 @Suite struct DiskScannerTests {
+    private func runChmod(_ arguments: [String]) throws {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/bin/chmod")
+        process.arguments = arguments
+        try process.run()
+        process.waitUntilExit()
+        try #require(process.terminationStatus == 0)
+    }
+
+    @Test func rejectsInheritedAllowACLBeforeMovingAnything() throws {
+        try withMoveFixture { root, node, trash throws in
+            try runChmod(["+a", "everyone allow list,search,add_file,add_subdirectory,delete_child,file_inherit,directory_inherit", trash.path])
+            defer { try? runChmod(["-N", trash.path]) }
+            #expect(throws: CocoaError.self) { try node.moveToTrash(in: root, destination: trash) }
+            #expect(try Data(contentsOf: node.url) == Data([1]))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).isEmpty)
+        }
+    }
+
+    @Test func permitsDenyOnlyTrashACLAndClearsStagingACL() throws {
+        try withMoveFixture { root, node, trash throws in
+            try runChmod(["+a", "everyone deny delete", trash.path])
+            defer { try? runChmod(["-N", trash.path]) }
+            try node.moveToTrash(in: root, destination: trash, afterStaging: {
+                let stage = try #require(FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil).first)
+                let fd = open(stage.path, O_SEARCH | O_DIRECTORY | O_NOFOLLOW_ANY)
+                try #require(fd >= 0)
+                defer { close(fd) }
+                if let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED) {
+                    defer { acl_free(UnsafeMutableRawPointer(acl)) }
+                    var entry: acl_entry_t?
+                    #expect(acl_get_entry(acl, Int32(ACL_FIRST_ENTRY.rawValue), &entry) == -1)
+                } else {
+                    #expect(errno == ENOENT)
+                }
+            })
+            #expect(try Data(contentsOf: trash.appendingPathComponent(node.name)) == Data([1]))
+        }
+    }
+
+    @Test func rejectsSameSizeStagedEditWithRestoredModificationTime() throws {
+        try withMoveFixture { root, node, trash throws in
+            #expect(throws: CocoaError.self) {
+                try node.moveToTrash(in: root, destination: trash, afterStaging: {
+                    let stage = try #require(FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil).first)
+                    let file = stage.appendingPathComponent(node.name)
+                    var info = stat()
+                    try #require(lstat(file.path, &info) == 0)
+                    usleep(10_000)
+                    let handle = try FileHandle(forWritingTo: file)
+                    try handle.write(contentsOf: Data([2]))
+                    try handle.close()
+                    let times = [info.st_atimespec, info.st_mtimespec]
+                    try #require(utimensat(AT_FDCWD, file.path, times, 0) == 0)
+                })
+            }
+            #expect(try Data(contentsOf: node.url) == Data([2]))
+            #expect(try FileManager.default.contentsOfDirectory(atPath: trash.path).isEmpty)
+        }
+    }
+
+    @Test(arguments: ["https://server:" + String(repeating: "9", count: 10000) + "/x",
+                      "smb://server:9223372036854775808/share", "https://server:/x",
+                      "https://server:0/x", "https://server:-1/x",
+                      "https://[::1]:65536/x", "https://[::1]:/x"])
+    func rejectsMalformedExplicitPorts(_ input: String) {
+        #expect(ServerAddress.parse(input) == nil)
+    }
+
+    @Test(arguments: ["https://[::1]/x", "https://[::1]:443/x",
+                      "smb://server:65535/share", "https://server:1/x"])
+    func acceptsIPv6AndBoundaryPorts(_ input: String) {
+        #expect(ServerAddress.parse(input) != nil)
+    }
+
     @Test func retainsMismatchedItemPrivatelyWhenRollbackIsBlocked() throws {
         try withMoveFixture { root, node, trash throws in
             let saved = root.url.appendingPathComponent("Saved")
             do {
-                try node.moveToTrash(in: root, destination: trash, beforeRename: {
-                    try FileManager.default.moveItem(at: node.url, to: saved)
-                    try Data([2]).write(to: node.url)
-                }, afterStaging: {
+                try node.moveToTrash(in: root, destination: trash, afterStaging: {
+                    let stage = try #require(FileManager.default.contentsOfDirectory(at: trash, includingPropertiesForKeys: nil).first)
+                    let staged = stage.appendingPathComponent(node.name)
+                    try FileManager.default.moveItem(at: staged, to: saved)
+                    try Data([2]).write(to: staged)
                     try Data([3]).write(to: node.url)
                 })
                 Issue.record("Expected blocked rollback")

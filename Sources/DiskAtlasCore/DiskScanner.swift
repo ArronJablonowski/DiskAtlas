@@ -100,6 +100,7 @@ public struct DiskNode: Identifiable, Sendable {
               !url.path.hasPrefix(destination.path + "/") else {
             throw CocoaError(.fileWriteNoPermission)
         }
+        try trash.requirePrivateACL()
         let stagingName = ".DiskAtlas-Recovery-" + UUID().uuidString
         guard mkdirat(trash.fd, stagingName, 0o700) == 0 else {
             throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
@@ -110,6 +111,8 @@ public struct DiskNode: Identifiable, Sendable {
         guard staging.metadata.st_uid == geteuid(), staging.metadata.st_mode & 0o077 == 0 else {
             throw CocoaError(.fileWriteNoPermission)
         }
+        try staging.clearACL()
+        try staging.requirePrivateACL()
         let recoveryURL = destination.appendingPathComponent(stagingName).appendingPathComponent(name)
         let source = try parent.item(name)
         guard matches(source), source.st_ctimespec.tv_sec == changeSeconds,
@@ -128,12 +131,17 @@ public struct DiskNode: Identifiable, Sendable {
             throw error
         }
 
-        do { try afterStaging() } catch { try restore(error) }
-        guard let moved = try? staging.item(name), matches(moved, afterRename: true) else {
+        guard let stagedVersion = try? staging.item(name), matches(stagedVersion, afterRename: true) else {
             try restore(stale)
         }
+        do { try afterStaging() } catch { try restore(error) }
         var target = name
         for attempt in 0..<3 {
+            guard let moved = try? staging.item(name), matches(moved, afterRename: true),
+                  moved.st_ctimespec.tv_sec == stagedVersion.st_ctimespec.tv_sec,
+                  moved.st_ctimespec.tv_nsec == stagedVersion.st_ctimespec.tv_nsec else {
+                try restore(stale)
+            }
             if renameatx_np(staging.fd, name, trash.fd, target, UInt32(RENAME_EXCL)) == 0 {
                 return
             }
@@ -334,6 +342,36 @@ private final class ActionDirectory {
     }
 
     deinit { close(fd) }
+
+    func requirePrivateACL() throws {
+        guard let acl = acl_get_fd_np(fd, ACL_TYPE_EXTENDED) else {
+            // Darwin uses ENOENT when this open descriptor has no extended ACL.
+            if errno == ENOENT { return }
+            throw CocoaError(.fileReadNoPermission)
+        }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        var entry: acl_entry_t?
+        var selector = Int32(ACL_FIRST_ENTRY.rawValue)
+        while acl_get_entry(acl, selector, &entry) == 0 {
+            var tag = ACL_UNDEFINED_TAG
+            guard let entry, acl_get_tag_type(entry, &tag) == 0,
+                  tag == ACL_EXTENDED_DENY else {
+                throw CocoaError(.fileWriteNoPermission, userInfo: [NSLocalizedDescriptionKey:
+                    "Trash has access permissions that Disk Atlas cannot safely use. Move this item using Finder."])
+            }
+            selector = Int32(ACL_NEXT_ENTRY.rawValue)
+        }
+        // Darwin reports EINVAL at the end of ACL enumeration.
+        guard errno == EINVAL else { throw CocoaError(.fileReadNoPermission) }
+    }
+
+    func clearACL() throws {
+        guard let acl = acl_init(0) else { throw CocoaError(.fileWriteNoPermission) }
+        defer { acl_free(UnsafeMutableRawPointer(acl)) }
+        guard acl_set_fd_np(fd, acl, ACL_TYPE_EXTENDED) == 0 else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+    }
 
     func item(_ name: String) throws -> stat {
         var info = stat()
