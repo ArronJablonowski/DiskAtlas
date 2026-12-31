@@ -2,14 +2,14 @@
 
 Disk Atlas is a native macOS disk usage analyzer inspired by [GNOME Disk Usage Analyzer](https://apps.gnome.org/Baobab/). It runs locally and requires macOS 14 or later.
 
-[![Download for macOS](https://img.shields.io/badge/Download%20for%20macOS-0F7D61?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/ArronJablonowski/DiskAtlas/releases/latest/download/DiskAtlas-macOS-universal.zip)
+[![Download for macOS](https://img.shields.io/badge/Download%20for%20macOS-0F7D61?style=for-the-badge&logo=apple&logoColor=white)](https://github.com/ArronJablonowski/DiskAtlas/raw/refs/heads/main/dist/DiskAtlas-macOS-universal.zip)
 
 **Supports Apple Silicon and Intel Macs running macOS 14 or later.**
 
 <!-- app-checksums-start -->
 **SHA-256 checksums for the rebuilt app ZIPs**
 
-These identify the local, unreleased hardening builds in `dist/`. The GitHub latest-release button still delivers v1.0.3 until a new release is published.
+These identify the latest committed app ZIPs in `dist/`. The download button links directly to the Universal ZIP on `main` and follows committed build updates. GitHub release assets are published separately.
 
 | macOS app ZIP | SHA-256 |
 | --- | --- |
@@ -25,7 +25,7 @@ The Universal build has been tested on both Apple Silicon and Intel Macs, coveri
 
 ## Run it
 
-Download [DiskAtlas-macOS-universal.zip](https://github.com/ArronJablonowski/DiskAtlas/releases/latest/download/DiskAtlas-macOS-universal.zip), extract it, and open **Disk Atlas.app** in Finder. This archive supports Apple Silicon and Intel Macs running macOS 14 or later. The build is ad-hoc signed and lacks Apple notarization.
+Download [DiskAtlas-macOS-universal.zip](https://github.com/ArronJablonowski/DiskAtlas/raw/refs/heads/main/dist/DiskAtlas-macOS-universal.zip), extract it, and open **Disk Atlas.app** in Finder. This archive supports Apple Silicon and Intel Macs running macOS 14 or later. The build is ad-hoc signed and lacks Apple notarization.
 
 ### If macOS says Apple could not verify Disk Atlas
 
