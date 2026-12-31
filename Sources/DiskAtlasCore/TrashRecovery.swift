@@ -20,6 +20,32 @@ struct VerifiedRecoveryLocation: Codable, Sendable {
     let itemIdentity: RecoveryIdentity
 }
 
+/// Cooperative serialization across store instances and processes. The directory
+/// itself is the lock object, so no editable lock-file pathname is trusted.
+private final class RecoveryDirectoryLock {
+    private let descriptor: Int32
+
+    init(_ folder: ActionDirectory) throws {
+        let fd = openat(folder.fd, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
+        guard flock(fd, LOCK_EX | LOCK_NB) == 0 else {
+            let failure = errno
+            close(fd)
+            let description = failure == EWOULDBLOCK || failure == EAGAIN
+                ? "Recovery records are busy in another operation. Try again."
+                : "The recovery journal could not be locked safely. Use Finder to manage this item."
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(failure),
+                          userInfo: [NSLocalizedDescriptionKey: description])
+        }
+        descriptor = fd
+    }
+
+    deinit {
+        _ = flock(descriptor, LOCK_UN)
+        close(descriptor)
+    }
+}
+
 public struct TrashRecoveryRecord: Codable, Identifiable, Sendable {
     public let id: UUID
     public let original: URL
@@ -180,6 +206,8 @@ public struct TrashRecoveryStore: Sendable {
         try record.validate()
         let folder = try open()
         defer { withExtendedLifetime(folder) {} }
+        let directoryLock = try RecoveryDirectoryLock(folder)
+        defer { withExtendedLifetime(directoryLock) {} }
         let destination = record.id.uuidString + ".json"
         let name = "." + UUID().uuidString + ".tmp"
         let data = try JSONEncoder().encode(record)
@@ -220,6 +248,8 @@ public struct TrashRecoveryStore: Sendable {
     @discardableResult public func dismiss(_ id: UUID) -> Bool {
         guard let folder = try? open() else { return false }
         defer { withExtendedLifetime(folder) {} }
+        guard let directoryLock = try? RecoveryDirectoryLock(folder) else { return false }
+        defer { withExtendedLifetime(directoryLock) {} }
         return unlinkat(folder.fd, id.uuidString + ".json", 0) == 0
     }
 
@@ -236,10 +266,16 @@ public struct TrashRecoveryStore: Sendable {
         _ = try open()
     }
 
-    fileprivate func read(_ name: String, in folder: ActionDirectory) throws -> TrashRecoveryRecord {
-        guard name.hasSuffix(".json"), let id = UUID(uuidString: String(name.dropLast(5))),
-              name == id.uuidString + ".json" else {
-            throw CocoaError(.fileReadCorruptFile)
+    fileprivate func read(_ name: String, in folder: ActionDirectory, recordID: UUID? = nil) throws -> TrashRecoveryRecord {
+        let id: UUID
+        if let recordID {
+            id = recordID
+        } else {
+            guard name.hasSuffix(".json"), let parsed = UUID(uuidString: String(name.dropLast(5))),
+                  name == parsed.uuidString + ".json" else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            id = parsed
         }
         let fd = openat(folder.fd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
         guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
@@ -262,12 +298,19 @@ public struct TrashRecoveryStore: Sendable {
     /// Moves only an observed malformed journal entry into a private quarantine.
     /// It never follows a link or removes the retained data described by a record.
     public func quarantine(_ invalid: InvalidTrashRecoveryRecord) throws {
+        try quarantine(invalid, beforeRename: {})
+    }
+
+    func quarantine(_ invalid: InvalidTrashRecoveryRecord,
+                    beforeRename: () throws -> Void, afterRename: () throws -> Void = {}) throws {
         guard invalid.canQuarantine, let expected = invalid.identity,
               invalid.fileName.hasSuffix(".json"),
-              UUID(uuidString: String(invalid.fileName.dropLast(5))) != nil else {
+              let sourceID = UUID(uuidString: String(invalid.fileName.dropLast(5))) else {
             throw CocoaError(.fileWriteNoPermission)
         }
         let folder = try open()
+        let directoryLock = try RecoveryDirectoryLock(folder)
+        defer { withExtendedLifetime(directoryLock) {} }
         let current = try folder.item(invalid.fileName)
         guard RecoveryIdentity(current) == expected, current.st_uid == geteuid(),
               current.st_mode & S_IFMT != S_IFDIR else { throw CocoaError(.fileWriteNoPermission) }
@@ -284,8 +327,44 @@ public struct TrashRecoveryStore: Sendable {
         try Self.requirePrivate(quarantine)
         defer { withExtendedLifetime((folder, quarantine)) {} }
         let name = UUID().uuidString + ".record"
+        try beforeRename()
         guard renameatx_np(folder.fd, invalid.fileName, quarantine.fd, name, UInt32(RENAME_EXCL)) == 0 else {
             throw CocoaError(.fileWriteUnknown)
+        }
+        func restore(_ cause: Error) throws -> Never {
+            if renameatx_np(quarantine.fd, name, folder.fd, invalid.fileName, UInt32(RENAME_EXCL)) != 0 {
+                var details: [String: Any] = [NSUnderlyingErrorKey: cause,
+                    "DiskAtlasRecoveryRecordID": sourceID.uuidString]
+                let prefix = "Quarantine detected a changed or repaired record but could not restore its original name."
+                if let retained = quarantine.verifiedItemURL(name) {
+                    details[NSURLErrorKey] = retained.url
+                    details[NSLocalizedDescriptionKey] = prefix + " The entry was located at “" +
+                        retained.url.path.safeDisplay + "” (device " + String(retained.device) +
+                        ", file ID " + String(retained.inode) + "). Keep this report and review the entry."
+                } else {
+                    details[NSLocalizedDescriptionKey] = prefix +
+                        " Its current location could not be verified. Check the journal and its quarantine folder."
+                }
+                throw CocoaError(.fileWriteUnknown, userInfo: details)
+            }
+            throw cause
+        }
+        let baseline = try? quarantine.item(name)
+        do { try afterRename() } catch { try restore(error) }
+        let repaired = try? read(name, in: quarantine, recordID: sourceID)
+        let final = try? quarantine.item(name)
+        guard let baseline, let final, RecoveryIdentity(final) == expected,
+              final.st_uid == geteuid(), final.st_mode & S_IFMT != S_IFDIR,
+              repaired == nil,
+              RecoveryIdentity(final) == RecoveryIdentity(baseline),
+              final.st_size == baseline.st_size,
+              final.st_mode == baseline.st_mode,
+              final.st_mtimespec.tv_sec == baseline.st_mtimespec.tv_sec,
+              final.st_mtimespec.tv_nsec == baseline.st_mtimespec.tv_nsec,
+              final.st_ctimespec.tv_sec == baseline.st_ctimespec.tv_sec,
+              final.st_ctimespec.tv_nsec == baseline.st_ctimespec.tv_nsec else {
+            try restore(CocoaError(.fileWriteUnknown, userInfo: [NSLocalizedDescriptionKey:
+                "The recovery entry changed or became valid during quarantine. It was restored to the journal. Refresh the recovery list."]))
         }
     }
 

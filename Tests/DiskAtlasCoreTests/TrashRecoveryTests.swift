@@ -395,6 +395,153 @@ import Testing
         }
     }
 
+    private func invalidRepairFixture(_ body: (TrashRecoveryStore, InvalidTrashRecoveryRecord, URL, Data, URL) throws -> Void) throws {
+        try fixture { root, trash, store throws in
+            let file = root.appendingPathComponent("item")
+            try Data([1]).write(to: file)
+            let scan = try DiskScanner().scan(root)
+            do {
+                try #require(scan.root.descendant(at: file)).moveToTrash(in: scan.root, destination: trash, recoveryStore: store, afterStaging: {
+                    try Data([9]).write(to: file)
+                    throw CocoaError(.fileWriteUnknown)
+                })
+            } catch {}
+            let entry = try #require(store.load().entries.first)
+            let retained = try #require(entry.verifiedURL)
+            let url = store.directory.appendingPathComponent(entry.id.uuidString + ".json")
+            let valid = try Data(contentsOf: url)
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: 0)
+            try handle.write(contentsOf: Data("{}".utf8))
+            try handle.close()
+            let invalid = try #require(store.load().invalidRecords.first)
+            try body(store, invalid, url, valid, retained)
+        }
+    }
+
+    @Test(arguments: ["atomicBefore", "inPlaceBefore", "afterMove"])
+    func restoresRecordRepairedDuringQuarantine(timing: String) throws {
+        try invalidRepairFixture { store, invalid, url, valid, retained throws in
+            func repair() throws {
+                if timing == "inPlaceBefore" {
+                    let handle = try FileHandle(forWritingTo: url)
+                    try handle.truncate(atOffset: 0)
+                    try handle.write(contentsOf: valid)
+                    try handle.close()
+                } else { try valid.write(to: url, options: .atomic) }
+            }
+            #expect(throws: CocoaError.self) {
+                try store.quarantine(invalid, beforeRename: {
+                    if timing != "afterMove" { try repair() }
+                }, afterRename: {
+                    if timing == "afterMove" {
+                        let moved = try #require(FileManager.default.contentsOfDirectory(at: store.directory.appendingPathComponent(".Quarantine"), includingPropertiesForKeys: nil).first)
+                        try valid.write(to: moved, options: .atomic)
+                    }
+                })
+            }
+            let restored = try #require(store.load().entries.first)
+            #expect(restored.verifiedURL != nil)
+            #expect(try Data(contentsOf: url) == valid)
+            #expect(try Data(contentsOf: retained) == Data([1]))
+        }
+    }
+
+    @Test func preservesBothEntriesWhenQuarantineRollbackIsBlocked() throws {
+        try invalidRepairFixture { store, invalid, url, valid, retained throws in
+            var location: URL?
+            do {
+                try store.quarantine(invalid, beforeRename: {
+                    try valid.write(to: url, options: .atomic)
+                }, afterRename: {
+                    // Rename the quarantine folder too, so diagnostics must use its live descriptor.
+                    let q = store.directory.appendingPathComponent(".Quarantine")
+                    try FileManager.default.moveItem(at: q, to: store.directory.appendingPathComponent("RenamedQuarantine"))
+                    #expect(FileManager.default.createFile(atPath: url.path, contents: Data([5]), attributes: [.posixPermissions: 0o600]))
+                })
+                Issue.record("Expected blocked rollback")
+            } catch {
+                location = (error as NSError).userInfo[NSURLErrorKey] as? URL
+                #expect(error.localizedDescription.contains("could not restore"))
+            }
+            #expect(try Data(contentsOf: #require(location)) == valid)
+            #expect(try Data(contentsOf: url) == Data([5]))
+            #expect(try Data(contentsOf: retained) == Data([1]))
+        }
+    }
+
+    @Test func missingQuarantineEntryHasNoClaimedLocation() throws {
+        try invalidRepairFixture { store, invalid, url, _, retained throws in
+            let saved = store.directory.appendingPathComponent("saved.record")
+            do {
+                try store.quarantine(invalid, beforeRename: {}, afterRename: {
+                    let moved = try #require(FileManager.default.contentsOfDirectory(at: store.directory.appendingPathComponent(".Quarantine"), includingPropertiesForKeys: nil).first)
+                    try FileManager.default.moveItem(at: moved, to: saved)
+                    #expect(FileManager.default.createFile(atPath: url.path, contents: Data([5]), attributes: [.posixPermissions: 0o600]))
+                })
+                Issue.record("Expected failed recovery")
+            } catch {
+                #expect((error as NSError).userInfo[NSURLErrorKey] == nil)
+                #expect(error.localizedDescription.contains("could not be verified"))
+            }
+            #expect(try Data(contentsOf: saved) == Data("{}".utf8))
+            #expect(try Data(contentsOf: url) == Data([5]))
+            #expect(try Data(contentsOf: retained) == Data([1]))
+        }
+    }
+
+    @Test func cooperatingWritersAndDismissalRespectDirectoryLock() throws {
+        try invalidRepairFixture { store, invalid, url, valid, retained throws in
+            let fd = open(store.directory.path, O_RDONLY | O_DIRECTORY | O_NOFOLLOW)
+            try #require(fd >= 0)
+            defer { close(fd) }
+            try #require(flock(fd, LOCK_EX | LOCK_NB) == 0)
+            defer { _ = flock(fd, LOCK_UN) }
+            do {
+                try store.quarantine(invalid)
+                Issue.record("Expected busy journal")
+            } catch { #expect(error.localizedDescription.contains("busy")) }
+            let id = try #require(UUID(uuidString: String(invalid.fileName.dropLast(5))))
+            #expect(!store.dismiss(id))
+            do {
+                try store.save(JSONDecoder().decode(TrashRecoveryRecord.self, from: valid))
+                Issue.record("Expected busy writer")
+            } catch { #expect(error.localizedDescription.contains("busy")) }
+            #expect(try Data(contentsOf: url) == Data("{}".utf8))
+            #expect(try Data(contentsOf: retained) == Data([1]))
+        }
+    }
+
+    @Test(arguments: ["file", "directory", "symlink"])
+    func restoresChangedMalformedEntryTypes(kind: String) throws {
+        try invalidRepairFixture { store, invalid, url, _, retained throws in
+            let saved = store.directory.appendingPathComponent("old-malformed.record")
+            #expect(throws: CocoaError.self) {
+                try store.quarantine(invalid, beforeRename: {
+                    try FileManager.default.moveItem(at: url, to: saved)
+                    switch kind {
+                    case "directory":
+                        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                        try Data([2]).write(to: url.appendingPathComponent("payload"))
+                    case "symlink":
+                        try FileManager.default.createSymbolicLink(at: url, withDestinationURL: retained)
+                    default:
+                        #expect(FileManager.default.createFile(atPath: url.path, contents: Data([2]), attributes: [.posixPermissions: 0o600]))
+                    }
+                })
+            }
+            if kind == "directory" {
+                #expect(try Data(contentsOf: url.appendingPathComponent("payload")) == Data([2]))
+            } else if kind == "symlink" {
+                #expect(try FileManager.default.destinationOfSymbolicLink(atPath: url.path) == retained.path)
+            } else {
+                #expect(try Data(contentsOf: url) == Data([2]))
+            }
+            #expect(try Data(contentsOf: saved) == Data("{}".utf8))
+            #expect(try Data(contentsOf: retained) == Data([1]))
+        }
+    }
+
     @Test func successfulMoveRemovesJournalRecord() throws {
         try fixture { root, trash, store throws in
             let file = root.appendingPathComponent("item")

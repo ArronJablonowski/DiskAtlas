@@ -393,11 +393,26 @@ final class AppModel: NSObject, ObservableObject {
 
     func quarantineRecovery(_ invalid: InvalidTrashRecoveryRecord) {
         guard !trashing, !checkingRecovery else { return }
-        do {
-            try (recoveryStore ?? TrashRecoveryStore.defaultStore()).quarantine(invalid)
+        checkingRecovery = true
+        let configuredStore = recoveryStore
+        let journalURL = configuredStore?.directory ??
+            FileManager.default.homeDirectoryForCurrentUser
+                .appendingPathComponent("Library/Application Support/Disk Atlas/Trash Recovery", isDirectory: true)
+        Task {
+            let failure = await Task.detached { () -> TrashFailure? in
+                do {
+                    try (configuredStore ?? TrashRecoveryStore.defaultStore()).quarantine(invalid)
+                    return nil
+                } catch {
+                    return TrashFailure(original: journalURL.appendingPathComponent(invalid.fileName), error: error)
+                }
+            }.value
+            checkingRecovery = false
+            if let failure {
+                trashFailures.append(failure)
+                showsRecovery = true
+            }
             refreshRecovery()
-        } catch {
-            recoveryWarnings.append("The malformed recovery record changed or could not be quarantined.")
         }
     }
 
