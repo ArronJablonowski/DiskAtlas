@@ -119,6 +119,7 @@ public struct DiskNode: Identifiable, Sendable {
         guard staging.metadata.st_uid == geteuid(), staging.metadata.st_mode & 0o077 == 0 else {
             throw CocoaError(.fileWriteNoPermission)
         }
+        guard fchmod(staging.fd, 0o700) == 0 else { throw CocoaError(.fileWriteNoPermission) }
         try staging.clearACL()
         try staging.requirePrivateACL()
         let source = try parent.item(name)
@@ -126,11 +127,13 @@ public struct DiskNode: Identifiable, Sendable {
               source.st_ctimespec.tv_nsec == changeNanoseconds else { throw stale }
         let record = TrashRecoveryRecord(original: url, trash: destination, stagingName: stagingName,
             trashInfo: trash.metadata, stagingInfo: staging.metadata, itemInfo: source)
+        try recoveryStore?.requireUnrelatedSource(parent: parent, source: source)
         try recoveryStore?.save(record)
         do {
             try afterJournal()
             // Journal flushing can take time. Recheck the source just before moving it.
             let current = try parent.item(name)
+            try recoveryStore?.requireUnrelatedSource(parent: parent, source: current)
             guard matches(current),
                   current.st_ctimespec.tv_sec == changeSeconds,
                   current.st_ctimespec.tv_nsec == changeNanoseconds else { throw stale }
@@ -151,11 +154,22 @@ public struct DiskNode: Identifiable, Sendable {
                 if recoveryStore != nil { details["DiskAtlasRecoveryRecordID"] = record.id.uuidString }
                 if let recovery = staging.verifiedItemURL(name) {
                     details[NSURLErrorKey] = recovery.url
+                    do {
+                        try recoveryStore?.remember(record, location: recovery.url,
+                            device: recovery.device, inode: recovery.inode)
+                    } catch {
+                        details["DiskAtlasRecoveryUpdateWarning"] =
+                            "The current recovery location could not be saved. Keep this failure report."
+                    }
                     details[NSLocalizedDescriptionKey] =
                         "The move could not be completed or restored. The item was located at “\(recovery.url.path.safeDisplay)” (device \(recovery.device), file ID \(recovery.inode)). Use Finder’s Go to Folder to recover it, then rescan."
                 } else {
                     details[NSLocalizedDescriptionKey] =
                         "The move could not be completed or restored, and the item’s current location could not be verified. Check Trash and the source folder before trying again."
+                }
+                if let warning = details["DiskAtlasRecoveryUpdateWarning"] as? String,
+                   let description = details[NSLocalizedDescriptionKey] as? String {
+                    details[NSLocalizedDescriptionKey] = description + " " + warning
                 }
                 throw CocoaError(.fileWriteUnknown, userInfo: details)
             }
@@ -422,10 +436,12 @@ final class ActionDirectory {
         guard errno == EINVAL else { throw CocoaError(.fileReadNoPermission) }
     }
 
-    func clearACL() throws {
+    func clearACL() throws { try Self.clearACL(fd) }
+
+    static func clearACL(_ descriptor: Int32) throws {
         guard let acl = acl_init(0) else { throw CocoaError(.fileWriteNoPermission) }
         defer { acl_free(UnsafeMutableRawPointer(acl)) }
-        guard acl_set_fd_np(fd, acl, ACL_TYPE_EXTENDED) == 0 else {
+        guard acl_set_fd_np(descriptor, acl, ACL_TYPE_EXTENDED) == 0 else {
             throw CocoaError(.fileWriteNoPermission)
         }
     }

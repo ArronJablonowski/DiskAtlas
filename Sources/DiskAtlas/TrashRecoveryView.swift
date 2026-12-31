@@ -5,12 +5,17 @@ struct TrashRecoveryView: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @ViewState private var dismissID: UUID?
+    @ViewState private var quarantineRecord: InvalidTrashRecoveryRecord?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack {
                 Text("Trash Recovery").font(.title2.bold())
                 Spacer()
+                if model.recoveryHasMore {
+                    Button("Load More", action: model.loadMoreRecovery)
+                        .disabled(model.checkingRecovery || model.trashing)
+                }
                 Button("Refresh") { model.refreshRecovery() }
                     .disabled(model.checkingRecovery || model.trashing)
             }
@@ -21,6 +26,17 @@ struct TrashRecoveryView: View {
                 LazyVStack(alignment: .leading, spacing: 18) {
                     ForEach(Array(model.recoveryWarnings.enumerated()), id: \.offset) { _, warning in
                         Label(warning, systemImage: "exclamationmark.triangle").foregroundStyle(.orange)
+                    }
+                    ForEach(model.invalidRecoveryRecords) { invalid in
+                        VStack(alignment: .leading, spacing: 6) {
+                            Text("Malformed recovery record").fontWeight(.medium)
+                            Text(invalid.fileName.safeDisplay).font(.system(.caption, design: .monospaced))
+                            if invalid.canQuarantine {
+                                Button("Quarantine Record…") { quarantineRecord = invalid }
+                                    .disabled(model.checkingRecovery || model.trashing)
+                            }
+                        }
+                        .textSelection(.enabled)
                     }
                     if !model.recoveryEntries.isEmpty {
                         Text("Retained operations").font(.headline)
@@ -58,7 +74,13 @@ struct TrashRecoveryView: View {
                             Divider()
                         }
                     }
-                    if model.recoveryEntries.isEmpty && model.trashFailures.isEmpty && model.recoveryWarnings.isEmpty && !model.checkingRecovery {
+                    if model.recoveryHasMore {
+                        Button("Load More Recovery Records", action: model.loadMoreRecovery)
+                            .disabled(model.checkingRecovery || model.trashing)
+                        Text("More entries remain. Load More advances past malformed records without dismissing valid ones.")
+                            .foregroundStyle(.secondary)
+                    }
+                    if model.recoveryEntries.isEmpty && model.trashFailures.isEmpty && model.recoveryWarnings.isEmpty && model.invalidRecoveryRecords.isEmpty && !model.recoveryHasMore && !model.checkingRecovery {
                         Text("No retained operations or Trash failures were found.").foregroundStyle(.secondary)
                     }
                 }
@@ -77,14 +99,25 @@ struct TrashRecoveryView: View {
         .frame(minWidth: 680, minHeight: 480)
         .confirmationDialog("Dismiss this recovery record?", isPresented: Binding(
             get: { dismissID != nil }, set: { if !$0 { dismissID = nil } }
-        ), titleVisibility: .visible) {
+        ), titleVisibility: .visible, presenting: dismissID) { id in
             Button("Dismiss Record", role: .destructive) {
-                if let id = dismissID { model.dismissRecovery(id) }
+                model.dismissRecovery(id)
                 dismissID = nil
             }
             Button("Cancel", role: .cancel) { dismissID = nil }
-        } message: {
+        } message: { _ in
             Text("Only the recovery record will be removed. Retained files stay where they are.")
+        }
+        .confirmationDialog("Quarantine this malformed record?", isPresented: Binding(
+            get: { quarantineRecord != nil }, set: { if !$0 { quarantineRecord = nil } }
+        ), titleVisibility: .visible, presenting: quarantineRecord) { invalid in
+            Button("Quarantine Record") {
+                model.quarantineRecovery(invalid)
+                quarantineRecord = nil
+            }
+            Button("Cancel", role: .cancel) { quarantineRecord = nil }
+        } message: { _ in
+            Text("The observed journal entry will move into the private .Quarantine folder. Its contents are preserved. Retained user files are unchanged.")
         }
     }
 }

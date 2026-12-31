@@ -14,6 +14,12 @@ struct RecoveryIdentity: Codable, Equatable, Sendable {
     }
 }
 
+struct VerifiedRecoveryLocation: Codable, Sendable {
+    let directory: URL
+    let directoryIdentity: RecoveryIdentity
+    let itemIdentity: RecoveryIdentity
+}
+
 public struct TrashRecoveryRecord: Codable, Identifiable, Sendable {
     public let id: UUID
     public let original: URL
@@ -22,6 +28,7 @@ public struct TrashRecoveryRecord: Codable, Identifiable, Sendable {
     let trashIdentity: RecoveryIdentity
     let stagingIdentity: RecoveryIdentity
     let itemIdentity: RecoveryIdentity
+    var lastVerified: VerifiedRecoveryLocation?
 
     init(original: URL, trash: URL, stagingName: String, trashInfo: stat, stagingInfo: stat, itemInfo: stat) {
         id = UUID()
@@ -38,6 +45,11 @@ public struct TrashRecoveryRecord: Codable, Identifiable, Sendable {
             url.isFileURL && (url.host == nil || url.host == "" || url.host == "localhost")
                 && url.path.hasPrefix("/") && !url.path.utf8.contains(0)
                 && url.path == url.standardizedFileURL.path
+        }
+        if let location = lastVerified {
+            guard local(location.directory), location.directoryIdentity == stagingIdentity else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
         }
         let prefix = ".DiskAtlas-Recovery-"
         guard local(original), local(trash), !original.lastPathComponent.isEmpty,
@@ -96,7 +108,10 @@ public struct TrashRecoveryStore: Sendable {
             let created = mkdirat(parent.fd, name, 0o700) == 0
             guard created || errno == EEXIST else { throw CocoaError(.fileWriteNoPermission) }
             let child = try ActionDirectory(name, relativeTo: parent)
-            if created { try child.clearACL() }
+            if created {
+                guard fchmod(child.fd, 0o700) == 0 else { throw CocoaError(.fileWriteNoPermission) }
+                try child.clearACL()
+            }
             if name == "Disk Atlas" || name == "Trash Recovery" { try requirePrivate(child) }
             parent = child
             url.appendPathComponent(name, isDirectory: true)
@@ -118,17 +133,63 @@ public struct TrashRecoveryStore: Sendable {
         return folder
     }
 
+    /// The control journal must remain outside the data being moved.
+    func requireUnrelatedSource(parent: ActionDirectory, source: stat) throws {
+        let journal = try open()
+        func contains(_ start: ActionDirectory, _ wanted: RecoveryIdentity) throws -> Bool {
+            var folder = start
+            for _ in 0..<1024 {
+                let here = RecoveryIdentity(folder.metadata)
+                if here == wanted { return true }
+                let next = try ActionDirectory("..", relativeTo: folder)
+                if RecoveryIdentity(next.metadata) == here { return false }
+                folder = next
+            }
+            throw CocoaError(.fileReadUnknown)
+        }
+        let insideJournal = try contains(parent, RecoveryIdentity(journal.metadata))
+        let containsJournal = source.st_mode & S_IFMT == S_IFDIR
+            ? try contains(journal, RecoveryIdentity(source)) : false
+        guard !insideJournal, !containsJournal else {
+            throw CocoaError(.fileWriteNoPermission, userInfo: [NSLocalizedDescriptionKey:
+                "This item contains or belongs to Disk Atlas recovery records. Quit Disk Atlas and manage it in Finder."])
+        }
+    }
+
     func save(_ record: TrashRecoveryRecord) throws {
+        try write(record, replacing: false)
+    }
+
+    /// Called only with a location verified by the live move operation.
+    func remember(_ record: TrashRecoveryRecord, location: URL, device: dev_t, inode: ino_t) throws {
+        let stage = try ActionDirectory(location.deletingLastPathComponent().path)
+        try Self.requirePrivate(stage)
+        guard RecoveryIdentity(stage.metadata) == record.stagingIdentity,
+              location.lastPathComponent == record.original.lastPathComponent else {
+            throw CocoaError(.fileReadUnknown)
+        }
+        let item = try stage.item(location.lastPathComponent)
+        guard item.st_dev == device, item.st_ino == inode else { throw CocoaError(.fileReadUnknown) }
+        var updated = record
+        updated.lastVerified = VerifiedRecoveryLocation(directory: location.deletingLastPathComponent().standardizedFileURL,
+            directoryIdentity: RecoveryIdentity(stage.metadata), itemIdentity: RecoveryIdentity(item))
+        try write(updated, replacing: true)
+    }
+
+    private func write(_ record: TrashRecoveryRecord, replacing: Bool) throws {
         try record.validate()
         let folder = try open()
         defer { withExtendedLifetime(folder) {} }
-        let name = record.id.uuidString + ".json"
+        let destination = record.id.uuidString + ".json"
+        let name = "." + UUID().uuidString + ".tmp"
         let data = try JSONEncoder().encode(record)
         guard data.count <= 16_384 else { throw CocoaError(.fileWriteOutOfSpace) }
         let fd = openat(folder.fd, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
         guard fd >= 0 else { throw CocoaError(.fileWriteNoPermission) }
         defer { close(fd) }
         do {
+            guard fchmod(fd, 0o600) == 0 else { throw CocoaError(.fileWriteNoPermission) }
+            try ActionDirectory.clearACL(fd)
             try data.withUnsafeBytes { bytes in
                 var offset = 0
                 while offset < bytes.count {
@@ -139,11 +200,17 @@ public struct TrashRecoveryStore: Sendable {
                 }
             }
             guard fsync(fd) == 0 else { throw CocoaError(.fileWriteUnknown) }
+            // Publish only complete records. The destination is not followed.
+            let flags = replacing ? UInt32(0) : UInt32(RENAME_EXCL)
+            guard renameatx_np(folder.fd, name, folder.fd, destination, flags) == 0 else {
+                throw CocoaError(.fileWriteUnknown)
+            }
             let syncFD = openat(folder.fd, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
             guard syncFD >= 0 else { throw CocoaError(.fileWriteUnknown) }
             defer { close(syncFD) }
             guard fsync(syncFD) == 0 else { throw CocoaError(.fileWriteUnknown) }
         } catch {
+            // On update failure, retain whichever complete record is at destination.
             _ = unlinkat(folder.fd, name, 0)
             throw error
         }
@@ -156,60 +223,190 @@ public struct TrashRecoveryStore: Sendable {
         return unlinkat(folder.fd, id.uuidString + ".json", 0) == 0
     }
 
-    public func load() throws -> (entries: [TrashRecoveryEntry], warnings: [String]) {
-        let folder = try open()
-        let listing = try ScanDirectory(url: directory, parentDescriptor: AT_FDCWD, expected: folder.metadata)
-        let names = try listing.names(limit: 1000)
-        var warnings = names.incomplete ? ["More recovery records are available. Dismiss reviewed records and refresh to check the remaining records."] : []
-        var entries: [TrashRecoveryEntry] = []
-        for name in names.names.sorted() {
-            guard name.hasSuffix(".json"), let id = UUID(uuidString: String(name.dropLast(5))) else {
-                warnings.append("An unexpected recovery record was skipped.")
-                continue
-            }
-            do {
-                let fd = openat(folder.fd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
-                guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
-                defer { close(fd) }
-                var info = stat()
-                guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
-                      info.st_uid == geteuid(), info.st_mode & 0o077 == 0,
-                      info.st_nlink == 1, info.st_size > 0, info.st_size <= 16_384 else {
-                    throw CocoaError(.fileReadCorruptFile)
-                }
-                let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
-                let data = try handle.read(upToCount: 16_385) ?? Data()
-                guard data.count <= 16_384 else { throw CocoaError(.fileReadTooLarge) }
-                let record = try JSONDecoder().decode(TrashRecoveryRecord.self, from: data)
-                try record.validate()
-                guard record.id == id else { throw CocoaError(.fileReadCorruptFile) }
-                entries.append(inspect(record))
-            } catch {
-                warnings.append("Recovery record " + id.uuidString + " could not be safely read.")
-            }
+    public func makePager() throws -> TrashRecoveryPager {
+        try TrashRecoveryPager(store: self, folder: open())
+    }
+
+    /// Convenience for callers that only need the first bounded page.
+    public func load() throws -> TrashRecoveryPage {
+        try makePager().nextPage()
+    }
+
+    fileprivate func checkCurrentDirectory() throws {
+        _ = try open()
+    }
+
+    fileprivate func read(_ name: String, in folder: ActionDirectory) throws -> TrashRecoveryRecord {
+        guard name.hasSuffix(".json"), let id = UUID(uuidString: String(name.dropLast(5))),
+              name == id.uuidString + ".json" else {
+            throw CocoaError(.fileReadCorruptFile)
         }
-        return (entries, warnings)
+        let fd = openat(folder.fd, name, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC)
+        guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
+        defer { close(fd) }
+        var info = stat()
+        guard fstat(fd, &info) == 0, info.st_mode & S_IFMT == S_IFREG,
+              info.st_uid == geteuid(), info.st_mode & 0o077 == 0,
+              info.st_nlink == 1, info.st_size > 0, info.st_size <= 16_384 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
+        let data = try handle.read(upToCount: 16_385) ?? Data()
+        guard data.count <= 16_384 else { throw CocoaError(.fileReadTooLarge) }
+        let record = try JSONDecoder().decode(TrashRecoveryRecord.self, from: data)
+        try record.validate()
+        guard record.id == id else { throw CocoaError(.fileReadCorruptFile) }
+        return record
+    }
+
+    /// Moves only an observed malformed journal entry into a private quarantine.
+    /// It never follows a link or removes the retained data described by a record.
+    public func quarantine(_ invalid: InvalidTrashRecoveryRecord) throws {
+        guard invalid.canQuarantine, let expected = invalid.identity,
+              invalid.fileName.hasSuffix(".json"),
+              UUID(uuidString: String(invalid.fileName.dropLast(5))) != nil else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        let folder = try open()
+        let current = try folder.item(invalid.fileName)
+        guard RecoveryIdentity(current) == expected, current.st_uid == geteuid(),
+              current.st_mode & S_IFMT != S_IFDIR else { throw CocoaError(.fileWriteNoPermission) }
+        guard (try? read(invalid.fileName, in: folder)) == nil else {
+            throw CocoaError(.fileWriteNoPermission)
+        }
+        let created = mkdirat(folder.fd, ".Quarantine", 0o700) == 0
+        guard created || errno == EEXIST else { throw CocoaError(.fileWriteNoPermission) }
+        let quarantine = try ActionDirectory(".Quarantine", relativeTo: folder)
+        if created {
+            guard fchmod(quarantine.fd, 0o700) == 0 else { throw CocoaError(.fileWriteNoPermission) }
+            try quarantine.clearACL()
+        }
+        try Self.requirePrivate(quarantine)
+        defer { withExtendedLifetime((folder, quarantine)) {} }
+        let name = UUID().uuidString + ".record"
+        guard renameatx_np(folder.fd, invalid.fileName, quarantine.fd, name, UInt32(RENAME_EXCL)) == 0 else {
+            throw CocoaError(.fileWriteUnknown)
+        }
     }
 
     public func inspect(_ record: TrashRecoveryRecord) -> TrashRecoveryEntry {
         do {
             try record.validate()
-            let trash = try ActionDirectory(record.trash.path)
-            guard RecoveryIdentity(trash.metadata) == record.trashIdentity else { throw CocoaError(.fileReadUnknown) }
-            try Self.requirePrivate(trash)
-            let stage = try ActionDirectory(record.stagingName, relativeTo: trash)
-            guard RecoveryIdentity(stage.metadata) == record.stagingIdentity else { throw CocoaError(.fileReadUnknown) }
+            let stage: ActionDirectory
+            let expectedItem: RecoveryIdentity
+            if let saved = record.lastVerified {
+                stage = try ActionDirectory(saved.directory.path)
+                guard RecoveryIdentity(stage.metadata) == saved.directoryIdentity else { throw CocoaError(.fileReadUnknown) }
+                expectedItem = saved.itemIdentity
+            } else {
+                let trash = try ActionDirectory(record.trash.path)
+                guard RecoveryIdentity(trash.metadata) == record.trashIdentity else { throw CocoaError(.fileReadUnknown) }
+                try Self.requirePrivate(trash)
+                stage = try ActionDirectory(record.stagingName, relativeTo: trash)
+                guard RecoveryIdentity(stage.metadata) == record.stagingIdentity else { throw CocoaError(.fileReadUnknown) }
+                expectedItem = record.itemIdentity
+            }
             try Self.requirePrivate(stage)
             guard let item = try? stage.item(record.original.lastPathComponent),
-                  RecoveryIdentity(item) == record.itemIdentity,
+                  RecoveryIdentity(item) == expectedItem,
                   let location = stage.verifiedItemURL(record.original.lastPathComponent) else {
                 throw CocoaError(.fileReadUnknown)
             }
-            return TrashRecoveryEntry(record: record, verifiedURL: location.url,
-                detail: "Retained item verified. Reveal it in Finder and drag it to the desired folder.")
+            let detail = expectedItem == record.itemIdentity
+                ? "Retained item verified. Reveal it in Finder and drag it to the desired folder."
+                : "The retained entry differs from the original selection. Its recorded identity is verified. Review it in Finder before choosing where to move it."
+            return TrashRecoveryEntry(record: record, verifiedURL: location.url, detail: detail)
         } catch {
             return TrashRecoveryEntry(record: record, verifiedURL: nil,
                 detail: "The retained item could not be verified. The disk may be unavailable, the move may have completed, or the item may have changed. Check Trash and the source folder before dismissing this record.")
         }
+    }
+}
+
+public struct InvalidTrashRecoveryRecord: Identifiable, Sendable {
+    public var id: String { fileName }
+    public let fileName: String
+    public let canQuarantine: Bool
+    fileprivate let identity: RecoveryIdentity?
+}
+
+public struct TrashRecoveryPage: Sendable {
+    public var entries: [TrashRecoveryEntry] = []
+    public var warnings: [String] = []
+    public var invalidRecords: [InvalidTrashRecoveryRecord] = []
+    public var hasMore = false
+
+    public init(entries: [TrashRecoveryEntry] = [], warnings: [String] = [],
+                invalidRecords: [InvalidTrashRecoveryRecord] = [], hasMore: Bool = false) {
+        self.entries = entries
+        self.warnings = warnings
+        self.invalidRecords = invalidRecords
+        self.hasMore = hasMore
+    }
+}
+
+/// The lock serializes all access to the retained directory stream. Continuation
+/// uses that same stream, never an untrusted or reopened seekdir cookie.
+public final class TrashRecoveryPager: @unchecked Sendable {
+    private let lock = NSLock()
+    private let store: TrashRecoveryStore
+    private let folder: ActionDirectory
+    private var stream: UnsafeMutablePointer<DIR>?
+
+    fileprivate init(store: TrashRecoveryStore, folder: ActionDirectory) throws {
+        self.store = store
+        self.folder = folder
+        let fd = openat(folder.fd, ".", O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC)
+        guard fd >= 0 else { throw CocoaError(.fileReadNoPermission) }
+        guard let stream = fdopendir(fd) else {
+            close(fd)
+            throw CocoaError(.fileReadUnknown)
+        }
+        self.stream = stream
+    }
+
+    deinit { if let stream { closedir(stream) } }
+
+    public func nextPage(limit: Int = 1000) throws -> TrashRecoveryPage {
+        lock.lock()
+        defer { lock.unlock() }
+        try store.checkCurrentDirectory()
+        guard let stream else { return TrashRecoveryPage() }
+        var result = TrashRecoveryPage()
+        var examined = 0
+        while examined < min(1000, max(1, limit)) {
+            try Task.checkCancellation()
+            errno = 0
+            guard let entry = readdir(stream) else {
+                let failure = errno
+                closedir(stream)
+                self.stream = nil
+                guard failure == 0 else { throw CocoaError(.fileReadUnknown) }
+                return result
+            }
+            let name = withUnsafePointer(to: &entry.pointee.d_name) {
+                $0.withMemoryRebound(to: CChar.self, capacity: Int(MAXNAMLEN) + 1) { String(validatingCString: $0) }
+            }
+            if name == "." || name == ".." { continue }
+            examined += 1
+            guard let name, !name.contains("/"), !name.utf8.contains(0) else {
+                result.warnings.append("An entry with invalid filename encoding was skipped.")
+                continue
+            }
+            if name == ".Quarantine" { continue }
+            do {
+                let record = try store.read(name, in: folder)
+                result.entries.append(store.inspect(record))
+            } catch {
+                let info = try? folder.item(name)
+                let uuidName = name.hasSuffix(".json") && UUID(uuidString: String(name.dropLast(5))) != nil
+                let safe = uuidName && info.map { $0.st_uid == geteuid() && $0.st_mode & S_IFMT != S_IFDIR } == true
+                result.invalidRecords.append(InvalidTrashRecoveryRecord(fileName: name,
+                    canQuarantine: safe, identity: info.map(RecoveryIdentity.init)))
+                result.warnings.append("Recovery entry " + name.safeDisplay + " could not be safely read.")
+            }
+        }
+        result.hasMore = true
+        return result
     }
 }

@@ -44,6 +44,8 @@ final class AppModel: NSObject, ObservableObject {
     @Published private(set) var trashFailures: [TrashFailure] = []
     @Published private(set) var recoveryEntries: [TrashRecoveryEntry] = []
     @Published private(set) var recoveryWarnings: [String] = []
+    @Published private(set) var invalidRecoveryRecords: [InvalidTrashRecoveryRecord] = []
+    @Published private(set) var recoveryHasMore = false
     @Published private(set) var checkingRecovery = false
     @Published private(set) var revealingRecovery = false
     @Published var message: String?
@@ -56,6 +58,7 @@ final class AppModel: NSObject, ObservableObject {
     private var generation = UUID()
     private let recoveryStore: TrashRecoveryStore?
     private var recoveryRefreshPending = false
+    private var recoveryPager: TrashRecoveryPager?
     private static let recentKey = "recentFolderPaths"
 
     init(recoveryStore: TrashRecoveryStore? = nil) {
@@ -348,18 +351,53 @@ final class AppModel: NSObject, ObservableObject {
         checkingRecovery = true
         let configuredStore = recoveryStore
         Task {
-            let loaded = await Task.detached {
-                do { return try (configuredStore ?? TrashRecoveryStore.defaultStore()).load() }
-                catch {
-                    return (entries: [TrashRecoveryEntry](), warnings: [
-                        "Trash recovery records could not be checked. Trash moves require a private, writable recovery store."])
+            let loaded = await Task.detached { () -> (TrashRecoveryPager?, TrashRecoveryPage) in
+                do {
+                    let pager = try (configuredStore ?? TrashRecoveryStore.defaultStore()).makePager()
+                    return (pager, try pager.nextPage())
+                } catch {
+                    return (nil, TrashRecoveryPage(warnings: [
+                        "Trash recovery records could not be checked. Trash moves require a private, writable recovery store."]))
                 }
             }.value
-            recoveryEntries = loaded.entries
-            recoveryWarnings = loaded.warnings
+            recoveryPager = loaded.0
+            let page = loaded.1
+            recoveryEntries = page.entries
+            recoveryWarnings = page.warnings
+            invalidRecoveryRecords = page.invalidRecords
+            recoveryHasMore = page.hasMore
             checkingRecovery = false
-            if notify, !loaded.entries.isEmpty || !loaded.warnings.isEmpty { showsRecovery = true }
+            if notify, !page.entries.isEmpty || !page.warnings.isEmpty || page.hasMore { showsRecovery = true }
             if recoveryRefreshPending { refreshRecovery() }
+        }
+    }
+
+    func loadMoreRecovery() {
+        guard !checkingRecovery, !trashing, recoveryHasMore, let pager = recoveryPager else { return }
+        checkingRecovery = true
+        Task {
+            let page = await Task.detached {
+                do { return try pager.nextPage() }
+                catch { return TrashRecoveryPage(warnings: ["The recovery list changed or could not be read. Refresh to start a new check."]) }
+            }.value
+            let existing = Set(recoveryEntries.map(\.id))
+            recoveryEntries.append(contentsOf: page.entries.filter { !existing.contains($0.id) })
+            let invalidNames = Set(invalidRecoveryRecords.map(\.id))
+            invalidRecoveryRecords.append(contentsOf: page.invalidRecords.filter { !invalidNames.contains($0.id) })
+            recoveryWarnings = Array(Set(recoveryWarnings + page.warnings)).sorted()
+            recoveryHasMore = page.hasMore
+            checkingRecovery = false
+            if recoveryRefreshPending { refreshRecovery() }
+        }
+    }
+
+    func quarantineRecovery(_ invalid: InvalidTrashRecoveryRecord) {
+        guard !trashing, !checkingRecovery else { return }
+        do {
+            try (recoveryStore ?? TrashRecoveryStore.defaultStore()).quarantine(invalid)
+            refreshRecovery()
+        } catch {
+            recoveryWarnings.append("The malformed recovery record changed or could not be quarantined.")
         }
     }
 
