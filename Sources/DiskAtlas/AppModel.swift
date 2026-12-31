@@ -263,8 +263,7 @@ final class AppModel: NSObject, ObservableObject {
     }
 
     func canTrash(_ url: URL) -> Bool {
-        guard !trashing, let root = result?.root.url,
-              url.path != root.path, url.pathComponents.starts(with: root.pathComponents) else { return false }
+        guard !trashing, let root = result?.root, root.descendant(at: url) != nil else { return false }
         return !wasTrashed(url)
     }
 
@@ -280,7 +279,9 @@ final class AppModel: NSObject, ObservableObject {
             var failures: [String] = []
             for url in targets {
                 do {
-                    try FileManager.default.trashItem(at: url, resultingItemURL: nil)
+                    guard let node = result.root.descendant(at: url) else { throw CocoaError(.fileWriteNoPermission) }
+                    let validated = try node.validatedTrashURL(in: result.root)
+                    try FileManager.default.trashItem(at: validated, resultingItemURL: nil)
                     moved.insert(url)
                 } catch {
                     failures.append(targets.count == 1

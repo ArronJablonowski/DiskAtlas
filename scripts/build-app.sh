@@ -43,7 +43,7 @@ for size in 16 32 128 256 512; do
     sips -z "$double" "$double" "$staging/icon.png" --out "$staging/DiskAtlas.iconset/icon_${size}x${size}@2x.png" >/dev/null
 done
 iconutil -c icns "$staging/DiskAtlas.iconset" -o "$app/Contents/Resources/DiskAtlas.icns"
-codesign --force --sign - "$app"
+codesign --force --options runtime --sign - "$app"
 codesign --verify --strict "$app"
 mkdir -p dist
 ditto "$app" "dist/Disk Atlas.app"

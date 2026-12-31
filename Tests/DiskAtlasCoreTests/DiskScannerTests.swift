@@ -4,6 +4,43 @@ import Foundation
 import Testing
 
 @Suite struct DiskScannerTests {
+    @Test func rejectsStaleTrashTargetsAndRedirectedParents() throws {
+        try withFolder { root in
+            let folder = root.appendingPathComponent("Folder", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent("Selected.txt")
+            try Data([1]).write(to: file)
+            let scan = try DiskScanner().scan(root)
+            let node = try #require(scan.root.descendant(at: file))
+            #expect(try node.validatedTrashURL(in: scan.root) == file)
+            #expect(scan.root.descendant(at: root) == nil)
+            #expect(scan.root.descendant(at: root.appendingPathComponent("Unknown")) == nil)
+            try FileManager.default.moveItem(at: file, to: folder.appendingPathComponent("Original.txt"))
+            try Data([2]).write(to: file)
+            #expect(throws: CocoaError.self) { try node.validatedTrashURL(in: scan.root) }
+            let rescanned = try DiskScanner().scan(root)
+            let replacement = try #require(rescanned.root.descendant(at: file))
+            let movedFolder = root.appendingPathComponent("Moved", isDirectory: true)
+            try FileManager.default.moveItem(at: folder, to: movedFolder)
+            try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: movedFolder)
+            #expect(throws: CocoaError.self) { try replacement.validatedTrashURL(in: rescanned.root) }
+        }
+    }
+
+    @Test func refusesDirectorySymlinkSwappedDuringScan() throws {
+        try withFolder { root in
+            let folder = root.appendingPathComponent("Folder", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try Data([1]).write(to: folder.appendingPathComponent("Private.txt"))
+            #expect(throws: (any Error).self) {
+                try DiskScanner().scan(folder) { _ in
+                    let moved = root.appendingPathComponent("Moved", isDirectory: true)
+                    try? FileManager.default.moveItem(at: folder, to: moved)
+                    try? FileManager.default.createSymbolicLink(at: folder, withDestinationURL: moved)
+                }
+            }
+        }
+    }
     @Test func countsFolderContentsAndDistinguishesSparseFileSizes() throws {
         try withFolder { root in
             let nested = root.appendingPathComponent("Nested", isDirectory: true)
