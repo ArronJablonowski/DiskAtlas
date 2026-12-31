@@ -31,10 +31,17 @@ To build from source, use an Xcode or Command Line Tools installation with Swift
 open 'dist/Disk Atlas.app'
 ```
 
-The script builds for the current Mac and ad-hoc signs the app. To refresh the tracked archive after building on Apple Silicon, run the following.
+By default, the script builds for the current Mac and ad-hoc signs the app. To refresh the tracked Apple Silicon archive after a default build on an Apple Silicon Mac, run the following.
 
 ```sh
 ditto -c -k --sequesterRsrc --keepParent 'dist/Disk Atlas.app' dist/DiskAtlas-macOS-arm64.zip
+```
+
+Build the Universal ZIP for Apple Silicon and 64-bit Intel Macs running macOS 14 or later with these commands.
+
+```sh
+./scripts/build-app.sh release --universal
+ditto -c -k --sequesterRsrc --keepParent 'dist/Disk Atlas.app' dist/DiskAtlas-macOS-universal.zip
 ```
 
 ## Use it
