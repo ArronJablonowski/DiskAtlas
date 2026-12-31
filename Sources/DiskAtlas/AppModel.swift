@@ -40,6 +40,12 @@ final class AppModel: NSObject, ObservableObject {
     @Published private(set) var trashing = false
     @Published private(set) var trashedPaths: Set<String> = []
     @Published private(set) var restarting = false
+    @Published var showsRecovery = false
+    @Published private(set) var trashFailures: [TrashFailure] = []
+    @Published private(set) var recoveryEntries: [TrashRecoveryEntry] = []
+    @Published private(set) var recoveryWarnings: [String] = []
+    @Published private(set) var checkingRecovery = false
+    @Published private(set) var revealingRecovery = false
     @Published var message: String?
 
     var needsRescan: Bool { !trashedPaths.isEmpty }
@@ -48,9 +54,12 @@ final class AppModel: NSObject, ObservableObject {
     let home: ScanLocation
     private var worker: Task<(result: ScanResult, capacity: VolumeCapacity?), Error>?
     private var generation = UUID()
+    private let recoveryStore: TrashRecoveryStore?
+    private var recoveryRefreshPending = false
     private static let recentKey = "recentFolderPaths"
 
-    override init() {
+    init(recoveryStore: TrashRecoveryStore? = nil) {
+        self.recoveryStore = recoveryStore
         let root = URL(fileURLWithPath: "/", isDirectory: true)
         let data = URL(fileURLWithPath: "/System/Volumes/Data", isDirectory: true)
         startup = ScanLocation(
@@ -64,6 +73,7 @@ final class AppModel: NSObject, ObservableObject {
             Self.folderLocation(URL(fileURLWithPath: $0, isDirectory: true))
         }
         refreshLocations()
+        refreshRecovery(notify: true)
         for name in [NSWorkspace.didMountNotification, NSWorkspace.didUnmountNotification,
                      NSWorkspace.didRenameVolumeNotification] {
             NSWorkspace.shared.notificationCenter.addObserver(
@@ -296,18 +306,17 @@ final class AppModel: NSObject, ObservableObject {
 
         trashing = true
         let token = generation
+        let configuredStore = recoveryStore
         let move = Task.detached(priority: .userInitiated) {
             var moved: Set<URL> = []
-            var failures: [String] = []
+            var failures: [TrashFailure] = []
             for url in targets {
                 do {
                     guard let node = result.root.descendant(at: url) else { throw CocoaError(.fileWriteNoPermission) }
-                    try node.moveToTrash(in: result.root)
+                    try node.moveToTrash(in: result.root, recoveryStore: configuredStore)
                     moved.insert(url)
                 } catch {
-                    failures.append(targets.count == 1
-                                    ? error.localizedDescription
-                                    : "\(url.lastPathComponent.safeDisplay) — \(error.localizedDescription)")
+                    failures.append(TrashFailure(original: url, error: error))
                 }
             }
             let updated = moved.isEmpty ? nil : result.removingItems(at: moved)
@@ -322,15 +331,82 @@ final class AppModel: NSObject, ObservableObject {
                 trashedPaths.formUnion(moved.map(\.path))
             }
             trashing = false
-            if targets.count == 1 {
-                if let failure = failures.first { message = failure }
-            } else if !failures.isEmpty {
-                var details = failures.prefix(4).joined(separator: "\n")
-                if failures.count > 4 {
-                    details += "\nAnd \((failures.count - 4).formatted()) more."
-                }
-                message = "Moved \(moved.count.formatted()) of \(targets.count.formatted()) files to Trash.\n\n\(details)"
+            if !failures.isEmpty {
+                trashFailures.append(contentsOf: failures)
+                showsRecovery = true
             }
+            refreshRecovery()
+        }
+    }
+
+    func refreshRecovery(notify: Bool = false) {
+        if checkingRecovery || trashing {
+            recoveryRefreshPending = true
+            return
+        }
+        recoveryRefreshPending = false
+        checkingRecovery = true
+        let configuredStore = recoveryStore
+        Task {
+            let loaded = await Task.detached {
+                do { return try (configuredStore ?? TrashRecoveryStore.defaultStore()).load() }
+                catch {
+                    return (entries: [TrashRecoveryEntry](), warnings: [
+                        "Trash recovery records could not be checked. Trash moves require a private, writable recovery store."])
+                }
+            }.value
+            recoveryEntries = loaded.entries
+            recoveryWarnings = loaded.warnings
+            checkingRecovery = false
+            if notify, !loaded.entries.isEmpty || !loaded.warnings.isEmpty { showsRecovery = true }
+            if recoveryRefreshPending { refreshRecovery() }
+        }
+    }
+
+    func revealRecovery(_ record: TrashRecoveryRecord) {
+        guard !trashing, !revealingRecovery else { return }
+        revealingRecovery = true
+        let configuredStore = recoveryStore
+        Task {
+            let entry = await Task.detached {
+                try? (configuredStore ?? TrashRecoveryStore.defaultStore()).inspect(record)
+            }.value
+            revealingRecovery = false
+            guard let url = entry?.verifiedURL else {
+                recoveryWarnings.append("This recovery location changed or could not be verified. Refresh the recovery list.")
+                return
+            }
+            NSWorkspace.shared.activateFileViewerSelecting([url])
+        }
+    }
+
+    func dismissRecovery(_ id: UUID) {
+        guard !trashing else { return }
+        guard (try? (recoveryStore ?? TrashRecoveryStore.defaultStore()).dismiss(id)) == true else {
+            recoveryWarnings.append("The recovery record could not be dismissed.")
+            return
+        }
+        refreshRecovery()
+    }
+
+    func clearTrashReport() { trashFailures = [] }
+
+    var trashReport: String {
+        trashFailures.map { failure in
+            var text = failure.original.path.safeDisplay + "\n" + failure.detail.safeDisplay
+            if let url = failure.recoveryURL { text += "\nRecovery location at failure: " + url.path.safeDisplay }
+            if let id = failure.recoveryRecordID { text += "\nRecovery record: " + id.uuidString }
+            return text
+        }.joined(separator: "\n\n")
+    }
+
+    func exportTrashReport() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Disk Atlas Trash Report.txt"
+        panel.begin { [weak self] response in
+            guard response == .OK, let self, let url = panel.url else { return }
+            do { try Data(trashReport.utf8).write(to: url, options: .atomic) }
+            catch { message = "The Trash report could not be saved." }
         }
     }
 

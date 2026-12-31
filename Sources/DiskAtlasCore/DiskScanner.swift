@@ -80,14 +80,16 @@ public struct DiskNode: Identifiable, Sendable {
         return url
     }
 
-    public func moveToTrash(in root: DiskNode) throws {
+    public func moveToTrash(in root: DiskNode, recoveryStore: TrashRecoveryStore? = nil) throws {
         let trash = try FileManager.default.url(for: .trashDirectory, in: .userDomainMask,
             appropriateFor: url.deletingLastPathComponent(), create: false)
-        try moveToTrash(in: root, destination: trash)
+        try moveToTrash(in: root, destination: trash, recoveryStore: recoveryStore ?? TrashRecoveryStore.defaultStore())
     }
 
     // Verify in a private staging directory before publishing an entry in Trash.
     func moveToTrash(in root: DiskNode, destination: URL,
+                     recoveryStore: TrashRecoveryStore? = nil,
+                     afterJournal: () throws -> Void = {},
                      beforeRename: () throws -> Void = {},
                      afterStaging: () throws -> Void = {}) throws {
         let parent = try pinnedParent(in: root)
@@ -122,14 +124,31 @@ public struct DiskNode: Identifiable, Sendable {
         let source = try parent.item(name)
         guard matches(source), source.st_ctimespec.tv_sec == changeSeconds,
               source.st_ctimespec.tv_nsec == changeNanoseconds else { throw stale }
-        try beforeRename()
+        let record = TrashRecoveryRecord(original: url, trash: destination, stagingName: stagingName,
+            trashInfo: trash.metadata, stagingInfo: staging.metadata, itemInfo: source)
+        try recoveryStore?.save(record)
+        do {
+            try afterJournal()
+            // Journal flushing can take time. Recheck the source just before moving it.
+            let current = try parent.item(name)
+            guard matches(current),
+                  current.st_ctimespec.tv_sec == changeSeconds,
+                  current.st_ctimespec.tv_nsec == changeNanoseconds else { throw stale }
+            try beforeRename()
+        } catch {
+            recoveryStore?.dismiss(record.id)
+            throw error
+        }
         guard renameatx_np(parent.fd, name, staging.fd, name, UInt32(RENAME_EXCL)) == 0 else {
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            let failure = errno
+            recoveryStore?.dismiss(record.id)
+            throw NSError(domain: NSPOSIXErrorDomain, code: Int(failure))
         }
 
         func restore(_ error: Error) throws -> Never {
             if renameatx_np(staging.fd, name, parent.fd, name, UInt32(RENAME_EXCL)) != 0 {
                 var details: [String: Any] = [NSUnderlyingErrorKey: error]
+                if recoveryStore != nil { details["DiskAtlasRecoveryRecordID"] = record.id.uuidString }
                 if let recovery = staging.verifiedItemURL(name) {
                     details[NSURLErrorKey] = recovery.url
                     details[NSLocalizedDescriptionKey] =
@@ -140,6 +159,7 @@ public struct DiskNode: Identifiable, Sendable {
                 }
                 throw CocoaError(.fileWriteUnknown, userInfo: details)
             }
+            recoveryStore?.dismiss(record.id)
             throw error
         }
 
@@ -155,6 +175,7 @@ public struct DiskNode: Identifiable, Sendable {
                 try restore(stale)
             }
             if renameatx_np(staging.fd, name, trash.fd, target, UInt32(RENAME_EXCL)) == 0 {
+                recoveryStore?.dismiss(record.id)
                 return
             }
             let error = errno
@@ -334,7 +355,7 @@ private func directoryPath(_ path: String) -> String {
     return path
 }
 
-private final class ActionDirectory {
+final class ActionDirectory {
     let fd: Int32
     let metadata: stat
 
@@ -419,7 +440,7 @@ private final class ActionDirectory {
 }
 
 /// Keep traversal anchored to opened directories while other processes rename paths.
-private final class ScanDirectory {
+final class ScanDirectory {
     let descriptor: Int32
 
     init(url: URL, parentDescriptor: Int32, expected: stat) throws {

@@ -26,6 +26,10 @@ struct DiskAtlasApp: App {
                 }
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(model.location == nil || model.running || model.trashing)
+                Button("Trash Recovery…") {
+                    model.refreshRecovery()
+                    model.showsRecovery = true
+                }
                 Button("Stop Scan", action: model.cancel)
                     .keyboardShortcut(".", modifiers: .command)
                     .disabled(!model.running)
@@ -76,6 +80,9 @@ struct WorkspaceView: View {
         }
         .sheet(isPresented: $showsDiskAccess) {
             DiskAccessView(model: model)
+        }
+        .sheet(isPresented: $model.showsRecovery) {
+            TrashRecoveryView(model: model)
         }
         .alert("Disk Atlas", isPresented: Binding(
             get: { model.message != nil },

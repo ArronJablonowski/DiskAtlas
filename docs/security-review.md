@@ -15,6 +15,16 @@ This review covers the filesystem scanner, scan snapshots, Finder and Trash acti
 - Scan navigation is blocked during a Trash operation. Selecting a directory together with one of its descendants produces one directory operation.
 - Packaging enables Hardened Runtime, rejects symlink destinations, and replaces the generated app bundle instead of merging files into an existing bundle. The resulting bundle is verified after installation in the output directory.
 
+## Recovery records and startup
+
+Before the initial move, a per-operation JSON record is exclusively created in the private user-owned Trash Recovery directory beneath Application Support/Disk Atlas. The file and journal directory are flushed before the rename proceeds. Failure to save the record stops the move. A fresh source identity and timestamp check follows the journal flush immediately before the move. Successful publication or rollback removes the record. Incomplete operations keep it.
+
+Startup reads records in a background task. Directory components are opened without symlinks. The journal must retain its identity and private permissions. Files must be private, user-owned regular files with a single hard link and bounded size. JSON record IDs must match their filenames. Local paths and UUID staging names are validated. Each recovery action rechecks the recorded Trash, staging and retained-file identities. Recovery metadata does not authorize restoring or deleting user files. A changed or offline item remains listed as unverified.
+
+Reads are bounded to 1,000 records and 16 KiB per record. If the listing is incomplete, the window explicitly warns that more records remain. Reviewed records can be dismissed and the list refreshed. All session batch failures are retained separately and displayed with lazy rows, with a complete export option. Refresh requests arriving during a check are queued for another check. Potentially blocking recovery checks run outside the main actor.
+
+Records are hints for recovery, not a backup or an authenticated boundary against other processes using the same account. Startup discovery covers operations journaled by this version. Older orphan folders without records require manual review in Finder. Process-interruption recovery was tested; guarantees against device failure or power loss on every filesystem are outside this verification.
+
 ## Verification
 
 The automated suite covers forced parent and leaf swaps during a move, collisions, unsafe Trash destinations, restored modification times, misleading Unicode filenames, ancestor replacement with an unchanged target inode, changed files, symlink swaps, stale selections, invalid root URLs, storage overflow, scan limits, network address validation, hard links, sparse files, cancellation, unreadable folders, inventory ranking, and snapshot removal. The invalid filename test exercises enumeration when the filesystem permits such names and verifies rejection by the filesystem otherwise.

@@ -9,12 +9,12 @@ Disk Atlas is a native macOS disk usage analyzer inspired by [GNOME Disk Usage A
 <!-- app-checksums-start -->
 **SHA-256 checksums for the rebuilt app ZIPs**
 
-These identify the latest committed app ZIPs in `dist/`. The download button links directly to the Universal ZIP on `main` and follows committed build updates. GitHub release assets are published separately.
+These identify the app ZIPs in `dist/` alongside this README. The download button follows the Universal ZIP committed on `main`. GitHub release assets are published separately.
 
 | macOS app ZIP | SHA-256 |
 | --- | --- |
-| [DiskAtlas-macOS-universal.zip](dist/DiskAtlas-macOS-universal.zip) | `5c3251bf982469728a4adcef9ef07fa6c486baba2c97da2215b413b24a0a6743` |
-| [DiskAtlas-macOS-arm64.zip](dist/DiskAtlas-macOS-arm64.zip) | `a677c0200343f2b4c99369e670b18f1850f5d95d18d6f44eef41fe17f27e30c6` |
+| [DiskAtlas-macOS-universal.zip](dist/DiskAtlas-macOS-universal.zip) | `4fa1900449dd36234defe050c6fd2697e6cb95bc9761eb3a177670658514c763` |
+| [DiskAtlas-macOS-arm64.zip](dist/DiskAtlas-macOS-arm64.zip) | `ada2b707fa433d7fa585ed666a1203a68472d87e1be6cc13bcc550a9d1153cde` |
 
 Verify from the repository folder with `shasum -a 256 -c dist/SHA256SUMS`.
 <!-- app-checksums-end -->
@@ -67,6 +67,8 @@ ditto -c -k --sequesterRsrc --keepParent 'dist/Disk Atlas.app' dist/DiskAtlas-ma
 - **Analyze files.** **File Types** groups regular files by extension and shows their counts and total sizes. Select a type to see its files in **Largest Files**, or browse all files from largest to smallest or in reverse. Both views cover the current folder and all its subfolders.
 - **Compare size metrics.** **On Disk** reads the allocated blocks reported by the filesystem. **File Size** adds up logical byte counts. Sparse files, compression, and shared storage can make these figures differ.
 - **Manage items in Finder.** Double-click a file to reveal it in Finder. Open it from Finder if you trust it. Right-click an item to reveal it, copy its path, or move it to Trash. **Copy Shell-Quoted Path** is the first clipboard action and produces one literal argument for POSIX-compatible shells. **Copy Raw Path** preserves the filesystem path for non-shell applications. In **Largest Files**, Command-click to toggle individual files or Shift-click to select a range, then press **⌘Delete** or choose **Move Selected to Trash…**. After you confirm, successfully trashed items disappear from the results. Click **Rescan** to pick up other changes on disk. To restore an item, drag it from Trash to the desired folder. Finder’s **Put Back** may be unavailable. If automatic recovery fails, the error gives a verified current location and file ID when available, or reports that the location could not be verified. If a volume lacks a private Trash folder or cannot perform a safe move, use Finder.
+- **Recover interrupted Trash moves.** Disk Atlas checks its private recovery journal at startup. Open **File → Trash Recovery…** to review retained operations, reveal verified items in Finder, and drag them to a chosen folder. Original paths are shown for reference. Dismissing a recovery record leaves the file untouched. Unavailable or changed entries remain listed without an active Finder action until they can be verified.
+- **Review complete batch failures.** The recovery window keeps every failure in the session report, with an export option. Retained-operation records persist across restarts. Clearing the session report does not remove those records or any files.
 - **Show or hide Trash icons.** Open **Disk Atlas → Settings** (⌘,) to change row icon visibility for **Folder Tree** and **Largest Files** independently. Trash icons start hidden in **Folder Tree** and visible in **Largest Files**.
 
 Startup scans on modern macOS target the writable Data volume. Each scan stays on one filesystem, includes hidden entries subject to permissions, skips symlink targets, and counts hard-linked storage once. Protected paths can produce partial results with details in the scan view. Per-file block counts do not reconcile with volume capacity when APFS snapshots, clone extents, or other shared storage are involved.
